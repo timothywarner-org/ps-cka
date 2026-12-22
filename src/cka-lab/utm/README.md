@@ -100,7 +100,8 @@ Consequences worth knowing:
 
 - The `Vagrantfile` pins the shared network to `192.168.50.0/24` (DHCP pool `.100` to
   `.200`, clear of the node IPs) through the plugin's `network_interface` option, so the
-  recorded IPs still hold. The Mac's side is `192.168.50.1`.
+  recorded IPs still hold. The Mac's side of that network (`bridge100`) takes the DHCP start
+  address, so the gateway is `192.168.50.100`, not `.1` (observed on UTM 5.0.9).
 - Because SSH rides the other NIC, a bad static-IP config cannot lock you out of
   `vagrant ssh`. The provisioner asserts the address, the default route and the gateway
   ping before it reports success.
@@ -129,7 +130,7 @@ rebuild). The per-demo staging and fact-gating logic inside them is not reproduc
 
 | Symptom | Likely cause | What to do |
 |---|---|---|
-| Provision fails with "cannot reach gateway 192.168.50.1" | UTM did not apply the pinned subnet | In UTM, stop the VM, open its Network settings (adapter 1, Shared Network) and compare Guest Network / DHCP with the `Vagrantfile` values. Then `vagrant provision <node>`. |
+| Provision fails with "cannot reach gateway 192.168.50.100" | UTM did not apply the pinned subnet | In UTM, stop the VM, open its Network settings (adapter 1, Shared Network) and compare Guest Network / DHCP with the `Vagrantfile` values. Then `vagrant provision <node>`. |
 | Provision fails with "Expected 2 NICs" | Box layout differs from the spec | `vagrant ssh <node> -c "ip -o link"` and report what you see. |
 | `./lab.sh status` shows `NO` under REACHABLE | VM up, shared NIC not answering | `./lab.sh ready`; check macOS firewall and any VPN that grabs `192.168.50.0/24`. |
 | Nodes `NotReady` after `restore` | Stale CNI credentials | `restore` already restarts `calico-node`; if it warned, run `kubectl -n calico-system rollout restart ds/calico-node`. |
@@ -152,8 +153,8 @@ rebuild). The per-demo staging and fact-gating logic inside them is not reproduc
 
 **Unverified, highest risk first:**
 
-1. That UTM actually moves the shared network to `192.168.50.0/24` with the host at `.1`. The
-   provisioner fails loudly if not, but I could not see it succeed.
+1. ~~Subnet pinning~~ - confirmed on a real Mac (UTM 5.0.9): subnet applied, host at the DHCP start
+   address. Static IP, default route and gateway ping on a full provision: pending.
 2. That the Bento UTM box matches the box spec (two NICs, `vagrant` user, password `vagrant`).
 3. `lab.sh` parsing of `vagrant snapshot list` output (`has_snapshot`) and of
    `vagrant status --machine-readable` state names.
