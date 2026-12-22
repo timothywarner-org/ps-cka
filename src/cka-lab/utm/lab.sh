@@ -130,6 +130,30 @@ has_snapshot() { # has_snapshot node name
     | grep -Fxq -- "$2"
 }
 
+wait_all_stopped() { # wait until no VM reports running, then let UTM settle
+  local i n busy
+  for i in $(seq 1 45); do
+    busy=0
+    for n in $NODES; do [ "$(vm_state "$n")" = "running" ] && busy=1; done
+    [ "$busy" = "0" ] && { sleep 8; return 0; }
+    sleep 2
+  done
+  warn "some VMs still report running after 90s"
+  return 1
+}
+
+# UTM sometimes refuses a start right after a stop or restore ("VM configuration
+# may still be saving", OSStatus -2700). Retry the same vagrant command a few times.
+retry_vagrant() { # retry_vagrant <attempts> <delay> vagrant args...
+  local tries="$1" delay="$2" i rc=1; shift 2
+  for i in $(seq 1 "$tries"); do
+    "$@" && return 0
+    rc=$?
+    [ "$i" -lt "$tries" ] && { warn "attempt $i/$tries failed; UTM may still be settling. Retrying in ${delay}s"; sleep "$delay"; }
+  done
+  return "$rc"
+}
+
 require_all_created() { # atomic guard: abort before touching anything
   local n s missing=""
   for n in $NODES; do
@@ -154,10 +178,10 @@ cmd_up() {
   for n in $NODES; do [ "$(vm_state "$n")" = "not_created" ] && any_new=1; done
   if [ "$any_new" = "1" ]; then
     step "First boot: creating and provisioning the lab (box download + 3 provisions, ~15+ min)"
-    vagrant up --provider=utm || die "vagrant up failed"
+    retry_vagrant 2 20 vagrant up --provider=utm || die "vagrant up failed"
   else
     step "Starting CKA lab VMs (no re-provision)"
-    vagrant up --no-provision --provider=utm || die "vagrant up failed"
+    retry_vagrant 3 20 vagrant up --no-provision --provider=utm || die "vagrant up failed"
   fi
   cmd_info
 }
@@ -165,7 +189,8 @@ cmd_up() {
 cmd_halt() {
   need_host
   step "Halting CKA lab VMs"
-  vagrant halt "$@"
+  vagrant halt "$@" || return 1
+  wait_all_stopped
 }
 
 cmd_status() {
@@ -251,7 +276,7 @@ cmd_restore() {
   [ -n "$failed" ] && die "Aborted - nothing was restored. Existing snapshots: ./lab.sh snapshots"
   for n in $NODES; do
     info "Restoring $n..."
-    if vagrant snapshot restore "$n" "$name"; then ok "  $n restored"; else err "  $n FAILED"; failed="$failed $n"; fi
+    if retry_vagrant 2 20 vagrant snapshot restore "$n" "$name"; then ok "  $n restored"; else err "  $n FAILED"; failed="$failed $n"; fi
   done
   [ -n "$failed" ] && die "Restore FAILED on:$failed"
   # Inherited from the Hyper-V lab: a restore invalidated Calico's CNI token and
@@ -471,6 +496,13 @@ cmd_test() {
   check "snapshot: marker is gone after restore"     t_marker_gone
 
   check "reboot: halt then up (no re-provision)"     t_reboot
+  if ! ( t_all_running >/dev/null 2>&1 ); then
+    err "The lab is not running after the reboot step; skipping the remaining checks (they would only cascade)."
+    info "Recover with:  ./lab.sh up   (or vagrant halt --force <node>, wait 10s, vagrant up <node> --no-provision)"
+    info "A leftover snapshot '$base' may exist; remove with: ./lab.sh delete $base"
+    step "Self test result: $T_PASS passed, $T_FAIL failed (aborted early)"
+    exit 1
+  fi
   for n in $NODES; do check "$n: network still correct after reboot" t_net "$n"; done
 
   if [ "$with_boot" = 1 ]; then
