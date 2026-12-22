@@ -12,9 +12,8 @@
 #                     the other VMs. THIS is the cluster NIC; we pin its subnet
 #                     to 192.168.50.0/24 and give each node a static IP on it.
 #   NIC 1 (index 1) = "Emulated VLAN" (slirp, 10.0.2.x). Vagrant reaches SSH
-#                     through a forwarded port on this NIC. It must keep working
-#                     or "vagrant ssh" dies, so it stays on DHCP and is stopped
-#                     from owning the default route.
+#                     through a forwarded port on this NIC. It is ALSO the internet
+#                     path: it owns the default route (QEMU NAT).
 #
 # Host prerequisites (see README.md in this folder):
 #   UTM >= 5.0.6, Vagrant >= 2.4, plugin vagrant_utm (pinned 0.2.1).
@@ -52,10 +51,9 @@ Vagrant.configure("2") do |config|
   SUBNET     = "192.168.50.0/24"
   DHCP_START = "192.168.50.100"    # DHCP pool stays clear of .10-.12
   DHCP_END   = "192.168.50.200"
-  # vmnet puts the Mac's own interface (bridge100) AT the DHCP start address,
-  # not at .1. Observed on UTM 5.0.9: bridge100 = 192.168.50.100. So the
-  # gateway/NAT address the guests must use is DHCP_START.
-  GATEWAY    = DHCP_START
+  # Observed on UTM 5.0.9: the Mac's bridge100 takes the DHCP start address, and
+  # vmnet NAT does NOT forward guest traffic to the internet on this pinned
+  # subnet. So the shared NIC is cluster-only; internet goes via the slirp NIC.
   DNS        = "8.8.8.8"
 
   NODES.each do |name, ip|
@@ -125,18 +123,10 @@ network:
   ethernets:
     ${SLIRP}:
       dhcp4: true
-      dhcp4-overrides:
-        use-routes: false
-        use-dns: false
     ${SHARED}:
       dhcp4: false
       addresses:
         - #{ip}/24
-      routes:
-        - to: default
-          via: #{GATEWAY}
-      nameservers:
-        addresses: [#{DNS}, 8.8.4.4]
 YAML
         chmod 600 /etc/netplan/01-cka-static.yaml
 
@@ -149,26 +139,39 @@ YAML
         fi
 
         # --- Assert the end state (do not assume it) -----------------------
-        sleep 3
+        sleep 5
         if ! ip -4 -o addr show dev "$SHARED" | grep -q "#{ip}/24"; then
           echo "[ERROR] #{ip}/24 is not on $SHARED after netplan apply" >&2
           exit 1
         fi
-        if ! ip -4 route show default | grep -q "dev $SHARED"; then
-          echo "[ERROR] default route is not on $SHARED (it would steal the cluster path)" >&2
+        if ! ip -4 route show default | grep -q "dev $SLIRP"; then
+          echo "[ERROR] default route is not on $SLIRP (the QEMU NAT NIC); internet would not work" >&2
           ip route >&2
           exit 1
         fi
-        if ! ping -c 2 -W 3 #{GATEWAY} >/dev/null 2>&1; then
-          echo "[ERROR] cannot reach gateway #{GATEWAY} from $SHARED." >&2
-          echo "        UTM probably did not apply the pinned subnet #{SUBNET}." >&2
-          echo "        Open UTM > this VM > Network (adapter 1, Shared) and check" >&2
-          echo "        Guest Network / DHCP match: README.md > Troubleshooting." >&2
-          echo "--- diagnostics ---" >&2
-          ip -4 addr >&2; ip route >&2; ls -l /etc/netplan >&2
+        if ip -4 route show default | grep -q "dev $SHARED"; then
+          echo "[ERROR] $SHARED has a default route; vmnet NAT does not forward here (UTM 5.0.9)" >&2
+          ip route >&2
           exit 1
         fi
-        echo "[OK] Static IP #{ip} on $SHARED, default route + gateway verified"
+        if ! ping -c 2 -W 3 1.1.1.1 >/dev/null 2>&1; then
+          echo "[ERROR] no internet via $SLIRP (ping 1.1.1.1 failed)" >&2
+          ip -4 addr >&2; ip route >&2
+          exit 1
+        fi
+        if ! getent hosts ports.ubuntu.com >/dev/null 2>&1; then
+          echo "[ERROR] DNS does not resolve ports.ubuntu.com" >&2
+          resolvectl status >&2 || true
+          exit 1
+        fi
+        # The Mac's side of the shared net is informational only: node-to-node
+        # and Mac-to-node traffic use it, internet does not.
+        if ping -c 1 -W 3 #{DHCP_START} >/dev/null 2>&1; then
+          echo "[OK] host reachable at #{DHCP_START} on $SHARED"
+        else
+          echo "[WARN] host #{DHCP_START} not answering on $SHARED (node-to-node may still work)"
+        fi
+        echo "[OK] Static IP #{ip} on $SHARED (cluster only); internet via $SLIRP verified"
       NETPLAN
 
       # --- /etc/hosts so nodes can resolve each other ---
@@ -186,7 +189,7 @@ YAML
       HOSTS
       # --- Main CKA prereq provisioner ---
       node.vm.provision "shell", name: "cka-prereqs",
-        env: { "K8S_MINOR" => K8S_MINOR, "K8S_PKG_VERSION" => K8S_PKG_VERSION },
+        env: { "K8S_MINOR" => K8S_MINOR, "K8S_PKG_VERSION" => K8S_PKG_VERSION, "NODE_IP" => ip },
         inline: <<-'SHELL'
         #!/usr/bin/env bash
         #================================================================
@@ -350,6 +353,13 @@ EOF
         systemctl enable kubelet
         log "    installed $K8S_PKG_VERSION (+ crictl) and held k8s packages"
 
+        # --- 7b. Pin kubelet's node IP to the shared (cluster) NIC ---------
+        # The default route is on the slirp NIC (10.0.2.15, identical on every
+        # node), and kubelet derives its node IP from the default route. Without
+        # this every node would register as 10.0.2.15.
+        run_step "Pin kubelet --node-ip to ${NODE_IP}"
+        echo "KUBELET_EXTRA_ARGS=--node-ip=${NODE_IP}" > /etc/default/kubelet
+        log "    /etc/default/kubelet -> --node-ip=${NODE_IP}"
         # --- 8. Shell quality of life ---
         # Guarded so re-running `vagrant provision` does not append the same
         # three lines again and again — the provisioner must be idempotent.
@@ -383,8 +393,8 @@ BASHRC
 
         # --- 10. Connection summary ---
         NODE=$(hostname)
-        # Two NICs on UTM boxes: report the one on the default route (the shared NIC).
-        IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')
+        # Two NICs: report the cluster address (192.168.50.x), not the slirp 10.0.2.15.
+        IP=$(ip -4 -o addr show | awk '{print $4}' | grep '^192\.168\.50\.' | head -1 | cut -d/ -f1)
         log ""
         log "================================================"
         log "  NODE READY: $NODE"

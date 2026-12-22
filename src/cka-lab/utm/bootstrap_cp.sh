@@ -20,22 +20,23 @@ set -euo pipefail
 # taught against. Bump deliberately, not accidentally.
 #
 # NOTE: this is the UTM/macOS copy of ../bootstrap_cp.sh. The ONLY intended
-# difference is the control-plane IP detection below. Keep CALICO_VERSION,
+# differences are the control-plane IP detection and the Calico address
+# autodetection patch below. Keep CALICO_VERSION,
 # POD_CIDR and the kubeadm flags in sync with ../bootstrap_cp.sh and with the
 # Course 4 Initialize-C04M0*Lab.ps1 scripts.
 #================================================================
 CALICO_VERSION="v3.29.1"
 POD_CIDR="192.168.0.0/16"
 
-# UTM nodes have TWO NICs: the shared one (192.168.50.x, owns the default
-# route) and a slirp one (10.0.2.x, used only by 'vagrant ssh'). `hostname -I`
-# lists them in no guaranteed order, so ask the routing table which source
-# address reaches the internet, and refuse anything off the lab subnet.
-CP_IP=$(ip -4 route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')
-case "$CP_IP" in
-  192.168.50.*) ;;
-  *) echo "ERROR: control-plane IP '$CP_IP' is not on 192.168.50.0/24 (is the shared NIC configured? ./lab.sh ready)" >&2; exit 1 ;;
-esac
+# UTM nodes have TWO NICs: the shared one (192.168.50.x, cluster traffic only)
+# and a slirp one (10.0.2.15, identical on every node, owns the default route
+# and the internet). A route-based lookup would now return 10.0.2.15, so pick the
+# address that is on the lab subnet instead.
+CP_IP=$(ip -4 -o addr show | awk '{print $4}' | grep '^192\.168\.50\.' | head -1 | cut -d/ -f1)
+if [ -z "$CP_IP" ]; then
+  echo "ERROR: no 192.168.50.x address found (is the shared NIC configured? ./lab.sh ready)" >&2
+  exit 1
+fi
 echo "Control plane IP detected: $CP_IP"
 echo "Workers will need this IP to join the cluster."
 echo ""
@@ -54,6 +55,12 @@ echo "Installing CNI (Calico ${CALICO_VERSION} via Tigera operator)..."
 # Two manifests, in order: the operator, then the Installation CR it watches.
 kubectl create -f "https://raw.githubusercontent.com/projectcalico/calico/${CALICO_VERSION}/manifests/tigera-operator.yaml"
 kubectl create -f "https://raw.githubusercontent.com/projectcalico/calico/${CALICO_VERSION}/manifests/custom-resources.yaml"
+
+# UTM-only: Calico's default autodetection (first-found) would pick the slirp NIC
+# (10.0.2.15, the same on every node) and break cross-node pod traffic. Pin it to
+# the lab subnet. The Hyper-V copy does not need this.
+kubectl patch installation default --type merge \
+  -p '{"spec":{"calicoNetwork":{"nodeAddressAutodetectionV4":{"cidrs":["192.168.50.0/24"]}}}}'
 
 echo ""
 echo "Waiting for Calico to come up (calico-system/calico-node)..."
