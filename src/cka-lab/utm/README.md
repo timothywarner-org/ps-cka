@@ -188,9 +188,10 @@ box `bento/ubuntu-22.04` 202510.26.0 (arm64). Intel Macs (amd64 box) have **not*
   behind by the test.
 
 **Checked statically only (shellcheck, `bash -n`, Ruby parse, rendered provisioners):**
-`stage`, `build-m02`, `reset` (reset was run once and its verification fixed, but the
-corrected version was exercised only through the test's pre-clean path), `delete` on a
-partial snapshot set, and the 1.34 package pin used by `build-m02`.
+`stage`, `build-m02`, and `reset`. `reset`'s first version ran but its own end-state check
+failed on every node (it demanded `/etc/cni/net.d` not exist, and containerd recreates it);
+the corrected check has not been run. Also static only: the 1.34 package pin used by
+`build-m02`. (`delete` on a partial snapshot set was run once, successfully, by hand.)
 
 **Not tested:**
 
