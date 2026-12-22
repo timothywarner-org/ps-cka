@@ -194,8 +194,9 @@ box `bento/ubuntu-22.04` 202510.26.0 (arm64). Intel Macs (amd64 box) have **not*
   themselves were not run from there.
 
 **Checked statically only (shellcheck, `bash -n`, Ruby parse, rendered provisioners):**
-`build-m02` (including the 1.34 package pin; it now also builds the cluster, which the
-Hyper-V `Build-M02UpgradeLab.ps1` does not despite its comment). (`delete` on a partial snapshot set was run once, successfully, by hand.)
+`build-m02` (it now also builds the cluster, which the Hyper-V `Build-M02UpgradeLab.ps1` does
+not despite its comment). Its default pin `1.34.6-1.1` was checked against the
+`pkgs.k8s.io` package index and exists for arm64 (as does `1.35.0-1.1`). (`delete` on a partial snapshot set was run once, successfully, by hand.)
 
 **Not tested:**
 
