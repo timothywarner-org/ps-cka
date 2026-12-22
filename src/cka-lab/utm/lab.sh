@@ -25,6 +25,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="$HERE/../lib"
 cd "$HERE" || exit 1
 export VAGRANT_DEFAULT_PROVIDER=utm
+# Always resolve the Vagrantfile next to this script, whatever the caller's cwd/env.
+export VAGRANT_CWD="$HERE"
 
 NODES="control1 worker1 worker2"
 node_ip() {
@@ -84,7 +86,7 @@ host_check() { # host_check [verbose]; returns nonzero on any hard failure
   else
     err "Vagrant $v is older than $VAGRANT_MIN"; bad=1
   fi
-  v="$(vagrant plugin list 2>/dev/null | awk '/^vagrant_utm /{gsub(/[()]/,"",$2); print $2}')"
+  v="$(vagrant plugin list 2>/dev/null | awk '/^vagrant_utm /{gsub(/[(),]/,"",$2); print $2}')"
   if [ -z "$v" ]; then
     err "vagrant_utm plugin is not installed. See README.md > Install (pinned $PLUGIN_PINNED)."; bad=1
   else
