@@ -455,12 +455,12 @@ t_pod_to_pod_ok() { local o; o="$(t_pod_to_pod)"; printf '%s\n' "$o"; printf '%s
 t_pod_to_pod() { # nginx on worker1, busybox on worker2 fetches it: cross-node pod traffic
   vagrant ssh control1 -c 'bash -s' 2>>"$SELFTEST_ERR" <<'REMOTE' | tr -d '\r'
 fail() {
-  echo "POD TEST FAILED: $1"
   echo "--- pods"; kubectl get pods -o wide
   echo "--- web events"; kubectl describe pod web 2>&1 | tail -8
   echo "--- probe"; kubectl logs probe 2>&1 | tail -5; kubectl describe pod probe 2>&1 | tail -6
   echo "--- calico"; kubectl -n calico-system get pods -o wide; kubectl get ippool -o jsonpath='{range .items[*]}{.spec.cidr} encap={.spec.ipipMode}/{.spec.vxlanMode}{"\n"}{end}'
   kubectl delete pod web probe --ignore-not-found --wait=false >/dev/null 2>&1
+  echo "POD TEST FAILED: $1"
   exit 1
 }
 kubectl delete pod web probe --ignore-not-found --wait=true --timeout=60s >/dev/null 2>&1
@@ -479,6 +479,13 @@ cmd_test() {
   need_host
   local with_boot=0 base="selftest-$(date +%s)" n
   [ "${1:-}" = "--bootstrap" ] && with_boot=1
+  if [ "${1:-}" = "--pods" ]; then
+    step "Pod-to-pod check only (needs a bootstrapped cluster)"
+    : > "$SELFTEST_ERR"
+    check "cross-node pod-to-pod traffic" t_pod_to_pod_ok
+    [ "$T_FAIL" -eq 0 ] || exit 1
+    ok "Pod traffic works"; return 0
+  fi
   : > "$SELFTEST_ERR"
   step "End-to-end self test (this stops and restarts the VMs; ~15-25 min$( [ "$with_boot" = 1 ] && echo ', +10 with --bootstrap'))"
   info "Run it on a lab you do not mind rewinding. Snapshot used: $base (removed at the end)."
@@ -537,6 +544,7 @@ CKA lab (macOS / UTM)    usage: ./lab.sh <command> [args]
   bootstrap            fast path: kubeadm init + Calico + join both workers
   stage <module> [dir] copy an exercise-files module to control1 (default ~/mNN)
   test [--bootstrap]   end-to-end self test (snapshot, reboot, optionally a full cluster)
+  test --pods          only the cross-node pod traffic check (cluster must exist)
   save [name]          snapshot all 3 VMs (default: pre-cluster)
   restore [name]       restore all 3 VMs (default: pre-cluster)
   snapshots            list snapshots per node
