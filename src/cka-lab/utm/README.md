@@ -82,7 +82,7 @@ Bare `./lab.sh` prints status and changes nothing.
 | `Restore-CkaSnapshot.ps1 <name>` | `restore [name]` |
 | `Get-CkaSnapshot.ps1` | `snapshots` |
 | `Remove-CkaSnapshot.ps1` | `delete <name>` |
-| `Build-M02UpgradeLab.ps1` | `build-m02 [pkg]` (no `-ExportBaseline` equivalent) |
+| `Build-M02UpgradeLab.ps1` | `build-m02 [pkg]`: destroys the lab, rebuilds at v1.34, runs `bootstrap`, checks all 3 nodes are v1.34, then snapshots `m02-pre-upgrade` (no `-ExportBaseline` equivalent) |
 | `create-nat-switch.ps1`, `Repair-CkaNatSwitch.ps1` | not needed, see Networking |
 | `Initialize-C04M0*Lab.ps1` (staging half only) | `stage <module-folder>` |
 | (new) | `doctor`, `bootstrap`, `reset`, `ssh`, `destroy`, `test [--bootstrap]`, `test --pods` |
@@ -186,15 +186,16 @@ box `bento/ubuntu-22.04` 202510.26.0 (arm64). Intel Macs (amd64 box) have **not*
   on every node, and an nginx pod on one worker reached from a pod on the other.
 - A `restore` back to the pre-cluster snapshot removes the cluster; no snapshots are left
   behind by the test.
+- `reset`: removes the cluster on all three nodes and verifies it (no `admin.conf`, no etcd
+  data, no CNI config files). Its first version failed its own check on containerd's empty
+  `/etc/cni/net.d`; the corrected one passed.
 - `stage course-04-rbac-admission/m01-rbac-fundamentals`: 10 files copied to `~/m01` plus
   `~/setup-contexts.sh`, file count and executable bits checked on the node. The demo scripts
   themselves were not run from there.
 
 **Checked statically only (shellcheck, `bash -n`, Ruby parse, rendered provisioners):**
-`build-m02` and `reset`. `reset`'s first version ran but its own end-state check
-failed on every node (it demanded `/etc/cni/net.d` not exist, and containerd recreates it);
-the corrected check has not been run. Also static only: the 1.34 package pin used by
-`build-m02`. (`delete` on a partial snapshot set was run once, successfully, by hand.)
+`build-m02` (including the 1.34 package pin; it now also builds the cluster, which the
+Hyper-V `Build-M02UpgradeLab.ps1` does not despite its comment). (`delete` on a partial snapshot set was run once, successfully, by hand.)
 
 **Not tested:**
 

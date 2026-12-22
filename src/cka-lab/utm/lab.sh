@@ -388,9 +388,17 @@ cmd_build_m02() {
   warn "A v1.35 baseline you still need (e.g. 'm01-cluster-ready') is lost; this variant has no export step."
   confirm "Destroy and rebuild?" || die "Cancelled."
   vagrant destroy -f || die "destroy failed"
-  CKA_K8S_MINOR="$minor" CKA_K8S_PKG_VERSION="$pkg" vagrant up --provider=utm || die "vagrant up failed"
+  CKA_K8S_MINOR="$minor" CKA_K8S_PKG_VERSION="$pkg" retry_vagrant 2 20 vagrant up --provider=utm || die "vagrant up failed"
+  # The upgrade demo restores this snapshot and expects a RUNNING v$minor cluster, so
+  # build it now. (The Hyper-V Build-M02UpgradeLab.ps1 only runs vagrant up and does not.)
+  cmd_bootstrap
+  step "Checking the cluster really is v$minor before snapshotting"
+  local vers
+  vers="$(vagrant ssh control1 -c "kubectl get nodes -o jsonpath='{range .items[*]}{.status.nodeInfo.kubeletVersion}{\"\\n\"}{end}'" 2>/dev/null | tr -d '\r' | grep -v '^$')"
+  info "kubelet versions: $(printf '%s' "$vers" | tr '\n' ' ')"
+  [ "$(printf '%s\n' "$vers" | grep -c "^v$minor\.")" = "3" ] || die "not all 3 nodes are v$minor.x; NOT snapshotting. Check: kubectl get nodes"
   cmd_save "$M02_SNAPSHOT"
-  info "Confirm the exact patch exists:  vagrant ssh control1 -c 'apt-cache madison kubeadm | head'"
+  info "Re-record any time:  ./lab.sh restore $M02_SNAPSHOT"
 }
 
 cmd_destroy() {
