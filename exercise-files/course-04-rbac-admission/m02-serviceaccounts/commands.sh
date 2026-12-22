@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =====================================================================
 # CKA Course 4 / Module 2 -- Service Accounts and Least-Privilege Access
-# Substrate: Hyper-V Vagrant real-VM cluster (1 CP + 2 workers).
+# Substrate: Hyper-V (or UTM on macOS) Vagrant real-VM cluster (1 CP + 2 workers).
 # Run these ON control1, reached over standard SSH from any terminal:
 #     ssh vagrant@192.168.50.10   (password: vagrant)
 #

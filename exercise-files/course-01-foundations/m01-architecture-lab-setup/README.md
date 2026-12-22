@@ -25,3 +25,4 @@ Practice every demo on your own cluster. The lab environment lives in [`src/cka-
 
 - **Hyper-V + Vagrant:** three real Ubuntu VMs (`control1`, `worker1`, `worker2`) running kubeadm-built Kubernetes v1.35 with Calico, for node-level break/fix drills.
 - Bring it up with `Start-CkaLab.ps1`, check it with `Get-CkaLabStatus.ps1`, and snapshot before risky steps with `Save-CkaSnapshot.ps1`.
+- **On a Mac (Apple Silicon or Intel):** use the [UTM lab](../../../src/cka-lab/utm/README.md) instead. `./lab.sh up`, `./lab.sh save`, `./lab.sh restore` replace the PowerShell commands above.

@@ -338,6 +338,137 @@ cmd_ssh() {
   vagrant ssh "$@"
 }
 
+cmd_stage() {
+  need_host
+  local src="${1:-}" dir dest base root="$HERE/../../../exercise-files"
+  [ -n "$src" ] || die "usage: ./lab.sh stage <module-folder> [remote-dir]   e.g. ./lab.sh stage course-04-rbac-admission/m01-rbac-fundamentals"
+  if [ -d "$src" ]; then dir="$(cd "$src" && pwd)"
+  elif [ -d "$root/$src" ]; then dir="$(cd "$root/$src" && pwd)"
+  else die "not found (tried '$src' and '$root/$src')"; fi
+  base="$(basename "$dir")"
+  # m01-rbac-fundamentals -> ~/m01 (the convention the Course 4 runbooks use)
+  dest="${2:-$(echo "$base" | sed -E 's/^(m[0-9]+).*/\1/')}"
+  case "$dest" in /*) ;; *) dest="/home/vagrant/$dest" ;; esac
+  case "$dest" in
+    /home/vagrant/*) ;;
+    *) die "remote dir must be under /home/vagrant (got $dest)" ;;
+  esac
+  case "$dest" in *..*|/home/vagrant/) die "unsafe remote dir: $dest" ;; esac
+  [ "$(vm_state control1)" = "running" ] || die "control1 is not running. ./lab.sh up first."
+
+  step "Staging $base -> control1:$dest"
+  local n_local
+  n_local="$(find "$dir" -type f ! -name '.DS_Store' ! -name '._*' | wc -l | tr -d ' ')"
+  # COPYFILE_DISABLE stops macOS tar adding ._* AppleDouble files. Clear the
+  # CONTENTS of dest, never the directory itself (an ssh session may sit in it).
+  COPYFILE_DISABLE=1 tar -C "$dir" --exclude='.DS_Store' --exclude='._*' -cf - . \
+    | vagrant ssh control1 -c "mkdir -p '$dest' && find '$dest' -mindepth 1 -delete && tar -xf - -C '$dest' && find '$dest' -name '*.sh' -exec chmod +x {} +" \
+    || die "transfer failed"
+  # Course-level helper (e.g. Course 4 setup-contexts.sh) goes to the home dir.
+  if [ -f "$dir/../setup-contexts.sh" ]; then
+    vagrant ssh control1 -c "cat > /home/vagrant/setup-contexts.sh && chmod +x /home/vagrant/setup-contexts.sh" < "$dir/../setup-contexts.sh" \
+      || die "could not stage setup-contexts.sh"
+    ok "staged ~/setup-contexts.sh"
+  fi
+  # Verify, do not assume: file count and executable bit.
+  local n_remote n_noexec
+  n_remote="$(vagrant ssh control1 -c "find '$dest' -type f | wc -l" 2>/dev/null | tr -d '\r ')"
+  n_noexec="$(vagrant ssh control1 -c "find '$dest' -name '*.sh' ! -perm -u+x | wc -l" 2>/dev/null | tr -d '\r ')"
+  [ "$n_remote" = "$n_local" ] || die "file count mismatch: local $n_local, remote ${n_remote:-?}"
+  [ "$n_noexec" = "0" ] || die "$n_noexec .sh file(s) are not executable on the node"
+  ok "$n_remote file(s) staged in $dest, all .sh executable"
+  info "Next:  vagrant ssh control1   then   cd $dest"
+}
+
+# --- end-to-end self test ------------------------------------------------------
+T_PASS=0; T_FAIL=0
+check() { # check "name" cmd args...   (runs in a subshell so die/exit cannot kill the run)
+  local name="$1" out rc; shift
+  out="$( ( "$@" ) 2>&1 )"; rc=$?
+  if [ "$rc" -eq 0 ]; then ok "PASS  $name"; T_PASS=$((T_PASS + 1))
+  else
+    err "FAIL  $name"; printf '%s\n' "$out" | tail -12 | sed 's/^/          /' >&2
+    T_FAIL=$((T_FAIL + 1))
+  fi
+  return 0
+}
+nssh() { local n="$1"; shift; vagrant ssh "$n" -c "$*" 2>/dev/null; }
+
+t_all_running() { local n; for n in $NODES; do [ "$(vm_state "$n")" = "running" ] || { echo "$n not running"; return 1; }; done; }
+t_ready()       { cmd_ready; }
+t_host_ping()   { local n; for n in $NODES; do ping_ok "$(node_ip "$n")" || { echo "Mac cannot reach $n $(node_ip "$n")"; return 1; }; done; }
+t_net() { # cluster IP on the shared NIC, internet via the slirp NIC, kubelet node-ip pinned
+  local n="$1" ip; ip="$(node_ip "$n")"
+  nssh "$n" "ip -4 -o addr show | grep -q ' $ip/24' && ip -4 route show default | grep -q 'via 10.0.2.2' && ping -c 1 -W 3 1.1.1.1 >/dev/null && getent hosts ports.ubuntu.com >/dev/null && grep -q 'node-ip=$ip' /etc/default/kubelet && echo NET_OK" | grep -qx NET_OK
+}
+t_peers() { nssh control1 "ping -c 1 -W 3 192.168.50.11 >/dev/null && ping -c 1 -W 3 192.168.50.12 >/dev/null && echo PEERS_OK" | grep -qx PEERS_OK; }
+t_marker_make() { nssh control1 "touch /tmp/cka-selftest-marker && test -e /tmp/cka-selftest-marker && echo PRESENT" | grep -qx PRESENT; }
+t_marker_gone() { nssh control1 "test ! -e /tmp/cka-selftest-marker && echo GONE" | grep -qx GONE; }
+t_save()    { cmd_save "$1"; }
+t_restore() { cmd_restore "$1"; }
+t_reboot()  { cmd_halt && cmd_up; }
+t_clean()   { nssh control1 "test ! -f /etc/kubernetes/admin.conf && echo CLEAN" | grep -qx CLEAN; }
+t_boot()    { cmd_bootstrap; }
+t_nodes_ready() {
+  nssh control1 "kubectl wait --for=condition=Ready node --all --timeout=240s >/dev/null && kubectl get nodes --no-headers | grep -c ' Ready' " | grep -qx 3
+}
+t_internal_ips() { # all three nodes must report a 192.168.50.x InternalIP (not the slirp 10.0.2.15)
+  nssh control1 "kubectl get nodes -o jsonpath='{range .items[*]}{.status.addresses[?(@.type==\"InternalIP\")].address}{\"\\n\"}{end}' | grep -c '^192\\.168\\.50\\.'" | grep -qx 3
+}
+t_calico() { nssh control1 "kubectl -n calico-system rollout status ds/calico-node --timeout=180s >/dev/null && echo CALICO_OK" | grep -qx CALICO_OK; }
+t_pod_to_pod() { # nginx on worker1, busybox on worker2 fetches it: cross-node pod traffic
+  vagrant ssh control1 -c 'bash -s' 2>/dev/null <<'REMOTE'
+set -euo pipefail
+kubectl delete pod web probe --ignore-not-found --wait=true --timeout=60s >/dev/null
+kubectl run web --image=nginx:1.27 --restart=Never --overrides='{"spec":{"nodeName":"worker1"}}' >/dev/null
+kubectl wait --for=condition=Ready pod/web --timeout=180s >/dev/null
+IP=$(kubectl get pod web -o jsonpath='{.status.podIP}')
+kubectl run probe --image=busybox:1.36 --restart=Never --rm -i --overrides='{"spec":{"nodeName":"worker2"}}' --command -- wget -qO- -T 8 "http://$IP" | grep -q 'Welcome to nginx'
+kubectl delete pod web --ignore-not-found --wait=false >/dev/null
+echo POD_OK
+REMOTE
+}
+
+cmd_test() {
+  need_host
+  local with_boot=0 base="selftest-$" n
+  [ "${1:-}" = "--bootstrap" ] && with_boot=1
+  step "End-to-end self test (this stops and restarts the VMs; ~15-25 min$( [ "$with_boot" = 1 ] && echo ', +10 with --bootstrap'))"
+  info "Run it on a lab you do not mind rewinding. Snapshot used: $base (removed at the end)."
+  [ "$(vm_state control1)" = "not_created" ] && die "No lab yet. ./lab.sh up first."
+
+  check "all three VMs running"                      t_all_running
+  check "validator passes on every node (./lab.sh ready)" t_ready
+  check "Mac can reach all three node IPs"           t_host_ping
+  for n in $NODES; do check "$n: static IP + internet via slirp + kubelet node-ip" t_net "$n"; done
+  check "control1 reaches worker1 and worker2 over the shared net" t_peers
+
+  check "snapshot: save '$base' on all nodes"        t_save "$base"
+  check "snapshot: marker file created after save"   t_marker_make
+  check "snapshot: restore '$base' on all nodes"     t_restore "$base"
+  check "snapshot: marker is gone after restore"     t_marker_gone
+
+  check "reboot: halt then up (no re-provision)"     t_reboot
+  for n in $NODES; do check "$n: network still correct after reboot" t_net "$n"; done
+
+  if [ "$with_boot" = 1 ]; then
+    check "bootstrap: kubeadm init + Calico + joins" t_boot
+    check "bootstrap: all 3 nodes Ready"             t_nodes_ready
+    check "bootstrap: InternalIP is 192.168.50.x on all 3 nodes (not 10.0.2.15)" t_internal_ips
+    check "bootstrap: calico-node rolled out"        t_calico
+    check "bootstrap: cross-node pod-to-pod traffic" t_pod_to_pod
+    check "restore to pre-bootstrap snapshot"        t_restore "$base"
+    check "restore: cluster is gone (no admin.conf)" t_clean
+  fi
+
+  # Always remove our snapshot, pass or fail.
+  ASSUME_YES=1 cmd_delete "$base" >/dev/null 2>&1 || warn "could not delete snapshot '$base'; remove it with: ./lab.sh delete $base"
+
+  step "Self test result: $T_PASS passed, $T_FAIL failed"
+  [ "$T_FAIL" -eq 0 ] || exit 1
+  ok "Everything checked passed"
+  [ "$with_boot" = 1 ] || info "Not exercised: kubeadm/Calico/pods. Re-run with:  ./lab.sh test --bootstrap"
+}
 cmd_help() {
   cat <<'USAGE'
 CKA lab (macOS / UTM)    usage: ./lab.sh <command> [args]
@@ -350,6 +481,8 @@ CKA lab (macOS / UTM)    usage: ./lab.sh <command> [args]
   ready                health-check every node (lib/validate-node.sh)
   ssh <node>           shell into a node
   bootstrap            fast path: kubeadm init + Calico + join both workers
+  stage <module> [dir] copy an exercise-files module to control1 (default ~/mNN)
+  test [--bootstrap]   end-to-end self test (snapshot, reboot, optionally a full cluster)
   save [name]          snapshot all 3 VMs (default: pre-cluster)
   restore [name]       restore all 3 VMs (default: pre-cluster)
   snapshots            list snapshots per node
@@ -379,6 +512,8 @@ case "$cmd" in
   ready|validate)  cmd_ready "$@" ;;
   ssh)             cmd_ssh "$@" ;;
   bootstrap)       cmd_bootstrap "$@" ;;
+  stage)           cmd_stage "$@" ;;
+  test|selftest)   cmd_test "$@" ;;
   save|snapshot)   cmd_save "$@" ;;
   restore)         cmd_restore "$@" ;;
   snapshots)       cmd_snapshots "$@" ;;

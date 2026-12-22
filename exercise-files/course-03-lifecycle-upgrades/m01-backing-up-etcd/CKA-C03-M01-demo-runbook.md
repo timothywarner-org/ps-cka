@@ -46,10 +46,11 @@ kubectl get nodes                       # expect control1 + worker1 + worker2, a
 #    Auto-match the version to YOUR cluster so the on-screen version never drifts:
 ETCD_VER=v$(sudo grep -m1 'image:.*etcd' /etc/kubernetes/manifests/etcd.yaml | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
 echo "staging etcd $ETCD_VER"
+ARCH=$(dpkg --print-architecture)           # amd64 on Hyper-V/Intel, arm64 on Apple Silicon (UTM)
 cd /tmp && curl -sL \
-  https://github.com/etcd-io/etcd/releases/download/${ETCD_VER}/etcd-${ETCD_VER}-linux-amd64.tar.gz \
+  https://github.com/etcd-io/etcd/releases/download/${ETCD_VER}/etcd-${ETCD_VER}-linux-${ARCH}.tar.gz \
   | tar xz
-sudo cp etcd-${ETCD_VER}-linux-amd64/etcdctl etcd-${ETCD_VER}-linux-amd64/etcdutl /usr/local/bin/
+sudo cp etcd-${ETCD_VER}-linux-${ARCH}/etcdctl etcd-${ETCD_VER}-linux-${ARCH}/etcdutl /usr/local/bin/
 etcdctl version && etcdutl version      # both resolve, so you're ready
 
 # 3) Clean slate: no leftover demo namespace, no stale snapshot.

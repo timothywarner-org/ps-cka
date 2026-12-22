@@ -80,7 +80,8 @@ Bare `./lab.sh` prints status and changes nothing.
 | `Remove-CkaSnapshot.ps1` | `delete <name>` |
 | `Build-M02UpgradeLab.ps1` | `build-m02 [pkg]` (no `-ExportBaseline` equivalent) |
 | `create-nat-switch.ps1`, `Repair-CkaNatSwitch.ps1` | not needed, see Networking |
-| (new) | `doctor`, `bootstrap`, `ssh`, `destroy` |
+| `Initialize-C04M0*Lab.ps1` (staging half only) | `stage <module-folder>` |
+| (new) | `doctor`, `bootstrap`, `ssh`, `destroy`, `test [--bootstrap]` |
 
 `save` and `restore` are all-or-nothing: every VM (and, for restore, every snapshot) is
 checked before anything changes.
@@ -115,17 +116,38 @@ Consequences worth knowing:
 
 ---
 
+## Using the course files on a Mac
+
+The module scripts (`*.demo.sh`, `lab.sh`, `commands.sh`, manifests) run **on the node**, so
+they do not care which hypervisor is underneath. The differences that do matter:
+
+- **Get a module onto control1:** `./lab.sh stage course-04-rbac-admission/m01-rbac-fundamentals`
+  copies the folder to `~/m01` (and Course 4's `setup-contexts.sh` to `~`), then checks the file
+  count and that every `.sh` is executable. This replaces the staging step of the
+  `Initialize-C04M0*Lab.ps1` scripts. It does **not** reproduce their fact gate.
+- **Shell in with `vagrant ssh control1`.** The runbooks say `ssh vagrant@192.168.50.10` with
+  password `vagrant`; on UTM the box's SSH key is replaced at first boot, and password login has
+  not been tested.
+- **CPU architecture.** Apple Silicon nodes are arm64. Course 3 M01 downloads `etcdctl`; the runbook
+  now picks the right build with `dpkg --print-architecture`. Images used by the manifests
+  (`nginx`, `busybox`) are multi-arch. The `globo-shop` image is built multi-arch by CI from this
+  change onward; until that workflow has run on `main`, build it locally instead:
+  `NODE_HOSTS="192.168.50.10 192.168.50.11 192.168.50.12" exercise-files/shared/apps/globo-shop/load-image.sh`
+  (the script falls back to a local `docker build` and side-load when the nodes cannot pull).
+- **Hand-bootstrapped clusters need `--node-ip`.** See Networking above.
+
+---
+
 ## Not ported yet
 
 These call Hyper-V cmdlets (`Get-VM`, `Checkpoint-VM`, ...) and will not run as-is, even under
 PowerShell 7 on macOS:
 
-- `Initialize-C04M01Lab.ps1`, `Initialize-C04M02Lab.ps1`, `Initialize-C04M03Lab.ps1`
-- `Invoke-M02Upgrade.ps1`, `Invoke-M03Lab.ps1`, `Invoke-KubeletFlagRepair.ps1`
-- `../../../scripts/c02-vagrant.ps1`, `c02-snapshots.ps1` (cheat sheets, still useful to read; swap `hyperv` for `utm`)
-
-`lab.sh` covers the infrastructure those scripts wrap (boot, snapshot, restore, M02 v1.34
-rebuild). The per-demo staging and fact-gating logic inside them is not reproduced.
+- `Initialize-C04M01Lab.ps1`, `Initialize-C04M02Lab.ps1`, `Initialize-C04M03Lab.ps1`:
+  staging is covered by `./lab.sh stage`; the live-cluster **fact gate** and the clean-frame scrub are not.
+- `Invoke-M02Upgrade.ps1`, `Invoke-M03Lab.ps1`, `Invoke-KubeletFlagRepair.ps1`: the on-rails demo drivers.
+  `./lab.sh build-m02` and `./lab.sh stage` cover the plumbing under them, not the phase-by-phase narration.
+- `../../../scripts/c02-vagrant.ps1`, `c02-snapshots.ps1`: cheat sheets, still useful to read; swap `hyperv` for `utm`.
 
 ---
 
@@ -147,8 +169,9 @@ rebuild). The per-demo staging and fact-gating logic inside them is not reproduc
 
 - `ruby -c Vagrantfile` passes; all provisioner heredocs render under Ruby interpolation and
   pass `bash -n`; the same renders were linted with shellcheck.
-- `lab.sh` and `bootstrap_cp.sh` pass `bash -n` and shellcheck (remaining notes are in lines
+- `lab.sh` and `bootstrap_cp.sh` pass `bash -n` and shellcheck (the `test` subcommand's remote command strings were also rendered through a stub and syntax-checked) (remaining notes are in lines
   copied unchanged from `../bootstrap_cp.sh`).
+- On a real Mac (UTM 5.0.9, Apple Silicon): box import, boot, the pinned subnet, the two-NIC network, and a full `./lab.sh up` with all three nodes provisioned.
 - From the plugin's own source and docs: the box NIC layout (shared index 0, emulated index 1),
   the `network_interface` option and its keys, snapshots needing UTM 5.0.6, and the snapshot
   driver calls. `bento/ubuntu-22.04` publishes UTM builds for arm64 and amd64.
@@ -164,5 +187,5 @@ rebuild). The per-demo staging and fact-gating logic inside them is not reproduc
    returned 403 from the sandbox.
 5. That a UTM restore needs the `calico-node` restart (carried over from Hyper-V; harmless if not).
 6. `vagrant ssh -c 'bash -s' < file` stdin behaviour with this plugin, and Calico v3.29.1 on arm64.
-7. Calico on the pinned autodetect CIDR, and `kubelet --node-ip`, have not run yet.
+7. Calico on the pinned autodetect CIDR, `kubelet --node-ip` and `./lab.sh stage` / `test` have not run on a Mac yet. `./lab.sh test --bootstrap` is the end-to-end check for all of it.
 8. Pod CIDR `192.168.0.0/16` overlaps the node subnet `192.168.50.0/24`. Inherited from the recorded Hyper-V lab; not changed here.

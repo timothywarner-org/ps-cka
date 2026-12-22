@@ -92,6 +92,21 @@ vagrant ssh control1           # bootstrap the cluster yourself
 
 Walkthrough -> [`src/cka-lab/TUTORIAL-HYPERV.md`](src/cka-lab/TUTORIAL-HYPERV.md)
 
+### macOS with UTM (Apple Silicon or Intel)
+
+Same three nodes, same IPs (`192.168.50.10` to `.12`), same pinned Kubernetes v1.35, driven by one script on a Mac. Hyper-V is Windows-only, so Mac learners use [UTM](https://mac.getutm.app) with the `vagrant_utm` plugin.
+
+```bash
+cd src/cka-lab/utm
+./lab.sh doctor     # check Vagrant, the plugin and UTM
+./lab.sh up         # first run: create and provision 3 VMs
+./lab.sh save       # save "pre-cluster" baseline
+vagrant ssh control1
+./lab.sh restore    # nuke it, go again
+```
+
+Install steps, the Hyper-V to `lab.sh` command map, networking notes and known gaps -> [`src/cka-lab/utm/README.md`](src/cka-lab/utm/README.md)
+
 ### Prerequisites
 
 - Windows 11 Pro/Enterprise (Hyper-V enabled) -- required for the exam-shaped path
