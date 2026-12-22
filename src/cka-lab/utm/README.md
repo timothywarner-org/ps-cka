@@ -5,7 +5,8 @@ The Hyper-V lab one folder up, rebuilt for a Mac. Same three nodes
 Kubernetes v1.35, same prereq provisioner, same "stops before `kubeadm init`" design.
 The Hyper-V lab is untouched: Courses 2 to 4 were recorded on it.
 
-> **Status: written and statically checked on Linux, not yet run on a Mac.**
+> **Status: verified end to end on one Apple Silicon Mac** (22 of 22 self-test checks). Intel Macs and
+> a few commands are untested.
 > Read the [verification ledger](#verification-ledger) before relying on it for a recording.
 
 ---
@@ -59,6 +60,9 @@ vagrant ssh control1 # your canvas - kubeadm init is on you
 ./lab.sh halt        # graceful shutdown
 ```
 
+Check everything in one go with `./lab.sh test --bootstrap` (about 25 minutes; it restarts the VMs and
+removes its own snapshot). Start over without rebuilding the VMs with `./lab.sh reset`.
+
 Fast path if you just need a working cluster: `./lab.sh bootstrap` runs `kubeadm init`,
 installs Calico v3.29.1 via the Tigera operator (pod CIDR `192.168.0.0/16`, as in
 Course 2 Module 3) and joins both workers.
@@ -81,7 +85,7 @@ Bare `./lab.sh` prints status and changes nothing.
 | `Build-M02UpgradeLab.ps1` | `build-m02 [pkg]` (no `-ExportBaseline` equivalent) |
 | `create-nat-switch.ps1`, `Repair-CkaNatSwitch.ps1` | not needed, see Networking |
 | `Initialize-C04M0*Lab.ps1` (staging half only) | `stage <module-folder>` |
-| (new) | `doctor`, `bootstrap`, `ssh`, `destroy`, `test [--bootstrap]` |
+| (new) | `doctor`, `bootstrap`, `reset`, `ssh`, `destroy`, `test [--bootstrap]`, `test --pods` |
 
 `save` and `restore` are all-or-nothing: every VM (and, for restore, every snapshot) is
 checked before anything changes.
@@ -165,27 +169,46 @@ PowerShell 7 on macOS:
 
 ## Verification ledger
 
-**Proven (evidence in the authoring session):**
+Tested once, on one machine: Apple Silicon Mac, UTM 5.0.9, Vagrant 2.4.9, `vagrant_utm` 0.2.1,
+box `bento/ubuntu-22.04` 202510.26.0 (arm64). Intel Macs (amd64 box) have **not** been tried.
 
-- `ruby -c Vagrantfile` passes; all provisioner heredocs render under Ruby interpolation and
-  pass `bash -n`; the same renders were linted with shellcheck.
-- `lab.sh` and `bootstrap_cp.sh` pass `bash -n` and shellcheck (the `test` subcommand's remote command strings were also rendered through a stub and syntax-checked) (remaining notes are in lines
-  copied unchanged from `../bootstrap_cp.sh`).
-- On a real Mac (UTM 5.0.9, Apple Silicon): box import, boot, the pinned subnet, the two-NIC network, and a full `./lab.sh up` with all three nodes provisioned.
-- From the plugin's own source and docs: the box NIC layout (shared index 0, emulated index 1),
-  the `network_interface` option and its keys, snapshots needing UTM 5.0.6, and the snapshot
-  driver calls. `bento/ubuntu-22.04` publishes UTM builds for arm64 and amd64.
-  `pkgs.k8s.io` v1.35 `Release` lists `amd64 arm64`.
+**Verified on that Mac (`./lab.sh test --bootstrap`, 22 of 22 checks):**
 
-**Unverified, highest risk first:**
+- Fresh `./lab.sh up`: box import, boot, three nodes provisioned (static IP, containerd,
+  Kubernetes 1.35.0-1.1 packages, `--node-ip` pin).
+- The two-NIC network: the Shared network pins to `192.168.50.0/24`, the Mac sits at
+  `192.168.50.100`, nodes reach each other and the Mac reaches them, internet works through
+  the slirp NIC. Vmnet NAT does **not** forward internet traffic on the pinned subnet.
+- `ready` on all nodes, `save` and `restore` (including a file written after the save being
+  gone after the restore), `halt` then `up`, and the network surviving the reboot.
+- `bootstrap`: `kubeadm init`, Calico v3.29.1 via the Tigera operator, both joins, all nodes
+  Ready with InternalIP `192.168.50.x` (not the slirp `10.0.2.15`), `calico-node` rolled out
+  on every node, and an nginx pod on one worker reached from a pod on the other.
+- A `restore` back to the pre-cluster snapshot removes the cluster; no snapshots are left
+  behind by the test.
 
-1. Subnet pinning: confirmed on a real Mac (UTM 5.0.9). Guest-to-host works at `192.168.50.100`; host NAT to the internet does **not**, which is why `eth1` carries internet. The two-NIC layout below has not yet completed a full provision.
-2. That the Bento UTM box matches the box spec (two NICs, `vagrant` user, password `vagrant`).
-3. `lab.sh` parsing of `vagrant snapshot list` output (`has_snapshot`) and of
-   `vagrant status --machine-readable` state names.
-4. That `1.35.0-1.1` (and the `1.34.6-1.1` M02 default) exist for arm64; the package index
-   returned 403 from the sandbox.
-5. That a UTM restore needs the `calico-node` restart (carried over from Hyper-V; harmless if not).
-6. `vagrant ssh -c 'bash -s' < file` stdin behaviour with this plugin, and Calico v3.29.1 on arm64.
-7. Calico on the pinned autodetect CIDR, `kubelet --node-ip` and `./lab.sh stage` / `test` have not run on a Mac yet. `./lab.sh test --bootstrap` is the end-to-end check for all of it.
-8. Pod CIDR `192.168.0.0/16` overlaps the node subnet `192.168.50.0/24`. Inherited from the recorded Hyper-V lab; not changed here.
+**Checked statically only (shellcheck, `bash -n`, Ruby parse, rendered provisioners):**
+`stage`, `build-m02`, `reset` (reset was run once and its verification fixed, but the
+corrected version was exercised only through the test's pre-clean path), `delete` on a
+partial snapshot set, and the 1.34 package pin used by `build-m02`.
+
+**Not tested:**
+
+1. Intel Macs and any UTM or Vagrant version other than the ones above.
+2. `ssh vagrant@192.168.50.10` with password `vagrant`, which the course runbooks use.
+   `vagrant ssh` is the verified path.
+3. The multi-arch `globo-shop` image workflow (runs in CI on the first push to `main`).
+4. The Hyper-V lab after the `validate-node.sh` change. The change is small and the same
+   script is used by both, but it was not run on Windows.
+5. Whether a UTM restore needs the `calico-node` restart `restore` performs (carried over
+   from Hyper-V; harmless if not).
+
+**Known quirks:**
+
+- UTM occasionally refuses a start right after a stop or restore ("VM configuration may
+  still be saving"). `up` and `restore` wait and retry; this was seen once and has not
+  recurred since.
+- Pod CIDR `192.168.0.0/16` overlaps the node subnet `192.168.50.0/24`. Inherited from the
+  recorded Hyper-V lab and left unchanged. Pods landed in separate blocks in testing.
+- If your shell exports `VAGRANT_VAGRANTFILE` (or similar), plain `vagrant` commands can miss
+  this Vagrantfile; `./lab.sh` sets its own.
