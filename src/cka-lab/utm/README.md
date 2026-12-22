@@ -186,9 +186,12 @@ box `bento/ubuntu-22.04` 202510.26.0 (arm64). Intel Macs (amd64 box) have **not*
   on every node, and an nginx pod on one worker reached from a pod on the other.
 - A `restore` back to the pre-cluster snapshot removes the cluster; no snapshots are left
   behind by the test.
+- `stage course-04-rbac-admission/m01-rbac-fundamentals`: 10 files copied to `~/m01` plus
+  `~/setup-contexts.sh`, file count and executable bits checked on the node. The demo scripts
+  themselves were not run from there.
 
 **Checked statically only (shellcheck, `bash -n`, Ruby parse, rendered provisioners):**
-`stage`, `build-m02`, and `reset`. `reset`'s first version ran but its own end-state check
+`build-m02` and `reset`. `reset`'s first version ran but its own end-state check
 failed on every node (it demanded `/etc/cni/net.d` not exist, and containerd recreates it);
 the corrected check has not been run. Also static only: the 1.34 package pin used by
 `build-m02`. (`delete` on a partial snapshot set was run once, successfully, by hand.)
