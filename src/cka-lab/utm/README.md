@@ -194,8 +194,11 @@ box `bento/ubuntu-22.04` 202510.26.0 (arm64). Intel Macs (amd64 box) have **not*
   themselves were not run from there.
 
 **Checked statically only (shellcheck, `bash -n`, Ruby parse, rendered provisioners):**
-`build-m02` (it now also builds the cluster, which the Hyper-V `Build-M02UpgradeLab.ps1` does
-not despite its comment). Its default pin `1.34.6-1.1` was checked against the
+`build-m02`: ran on a real Mac, all three nodes came up v1.34.6 and `m02-pre-upgrade` was saved. (It
+now also builds the cluster, which the Hyper-V `Build-M02UpgradeLab.ps1` does not despite its
+comment.) That run showed `kubeadm init` choosing control plane v1.34.13 under 1.34.6 kubelets;
+`bootstrap_cp.sh` now pins `--kubernetes-version` to the installed kubeadm. The pin has not been
+re-run. Its default pin `1.34.6-1.1` was checked against the
 `pkgs.k8s.io` package index and exists for arm64 (as does `1.35.0-1.1`). (`delete` on a partial snapshot set was run once, successfully, by hand.)
 
 **Not tested:**

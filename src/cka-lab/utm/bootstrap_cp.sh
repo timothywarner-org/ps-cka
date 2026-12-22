@@ -42,7 +42,13 @@ echo "Workers will need this IP to join the cluster."
 echo ""
 
 echo "Initializing control plane..."
+# Pin the control plane to the installed kubeadm version. Without this kubeadm picks the
+# newest patch of the minor ("stable-1.34"), so a lab built at 1.34.6 would run a 1.34.13
+# control plane under 1.34.6 kubelets.
+K8S_VER="$(kubeadm version -o short)"
+echo "Control plane version: $K8S_VER"
 sudo kubeadm init \
+  --kubernetes-version="$K8S_VER" \
   --apiserver-advertise-address="$CP_IP" \
   --pod-network-cidr="$POD_CIDR"
 
