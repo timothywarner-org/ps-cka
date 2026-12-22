@@ -322,24 +322,31 @@ cmd_reset() {
   step "Resetting the Kubernetes cluster on all nodes (kubeadm reset)"
   warn "Removes the cluster, its etcd data and the CNI config on every node. VMs and snapshots are kept."
   confirm "Reset the cluster?" || die "Cancelled."
-  local n failed=""
+  local n failed="" out
   for n in $NODES; do
     if [ "$(vm_state "$n")" != "running" ]; then err "$n is not running"; failed="$failed $n"; continue; fi
     info "Resetting $n..."
-    if vagrant ssh "$n" -c 'bash -s' 2>/dev/null <<'REMOTE' | tr -d '\r' | grep -qx RESET_OK
+    out="$(vagrant ssh "$n" -c 'bash -s' 2>&1 <<'REMOTE' | tr -d '\r'
 sudo kubeadm reset -f >/dev/null 2>&1 || true
 sudo systemctl stop kubelet >/dev/null 2>&1 || true
 sudo rm -rf /etc/cni/net.d /var/lib/cni /var/lib/calico /var/lib/etcd /etc/kubernetes "$HOME/.kube"
 for t in "" "-t nat" "-t mangle"; do sudo iptables $t -F 2>/dev/null; sudo iptables $t -X 2>/dev/null; done
 sudo ip link delete vxlan.calico >/dev/null 2>&1 || true
 sudo systemctl restart containerd >/dev/null 2>&1
-if [ ! -f /etc/kubernetes/admin.conf ] && [ ! -e /var/lib/etcd/member ] && [ ! -d /etc/cni/net.d ]; then echo RESET_OK; fi
+# containerd recreates an EMPTY /etc/cni/net.d on start; what matters is no CNI config files.
+echo "admin.conf:  $(test -f /etc/kubernetes/admin.conf && echo present || echo absent)"
+echo "etcd data:   $(test -e /var/lib/etcd/member && echo present || echo absent)"
+echo "cni confs:   $(ls -A /etc/cni/net.d 2>/dev/null | wc -l | tr -d ' ')"
+if [ ! -f /etc/kubernetes/admin.conf ] && [ ! -e /var/lib/etcd/member ] && [ -z "$(ls -A /etc/cni/net.d 2>/dev/null)" ]; then echo RESET_OK; fi
 REMOTE
-    then ok "  $n reset"; else err "  $n reset FAILED"; failed="$failed $n"; fi
+)"
+    if printf '%s\n' "$out" | grep -qx RESET_OK; then ok "  $n reset"
+    else err "  $n reset FAILED"; printf '%s\n' "$out" | tail -8 | sed 's/^/        /' >&2; failed="$failed $n"; fi
   done
   [ -n "$failed" ] && die "Reset FAILED on:$failed"
   info "Cluster removed. Any leftover pod interfaces clear on the next reboot (./lab.sh halt && ./lab.sh up)."
 }
+
 cmd_bootstrap() {
   need_host
   [ -f "$HERE/bootstrap_cp.sh" ] || die "missing bootstrap_cp.sh"
