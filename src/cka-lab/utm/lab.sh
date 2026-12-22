@@ -27,6 +27,8 @@ cd "$HERE" || exit 1
 export VAGRANT_DEFAULT_PROVIDER=utm
 # Always resolve the Vagrantfile next to this script, whatever the caller's cwd/env.
 export VAGRANT_CWD="$HERE"
+# A stray VAGRANT_VAGRANTFILE in the caller's shell (e.g. Vagrantfile.utm) hides ours.
+export VAGRANT_VAGRANTFILE="Vagrantfile"
 
 NODES="control1 worker1 worker2"
 node_ip() {
