@@ -423,19 +423,30 @@ t_internal_ips() { # all three nodes must report a 192.168.50.x InternalIP (not 
   nssh control1 "kubectl get nodes -o jsonpath='{range .items[*]}{.status.addresses[?(@.type==\"InternalIP\")].address}{\"\\n\"}{end}' | grep -c '^192\\.168\\.50\\.'" | grep -qx 3
 }
 t_calico() { nssh control1 "kubectl -n calico-system rollout status ds/calico-node --timeout=180s >/dev/null && echo CALICO_OK" | grep -qx CALICO_OK; }
+t_pod_to_pod_ok() { local o; o="$(t_pod_to_pod)"; printf '%s\n' "$o"; printf '%s\n' "$o" | grep -qx POD_OK; }
 t_pod_to_pod() { # nginx on worker1, busybox on worker2 fetches it: cross-node pod traffic
-  vagrant ssh control1 -c 'bash -s' 2>/dev/null <<'REMOTE'
-set -euo pipefail
-kubectl delete pod web probe --ignore-not-found --wait=true --timeout=60s >/dev/null
-kubectl run web --image=nginx:1.27 --restart=Never --overrides='{"spec":{"nodeName":"worker1"}}' >/dev/null
-kubectl wait --for=condition=Ready pod/web --timeout=180s >/dev/null
+  vagrant ssh control1 -c 'bash -s' 2>>"$SELFTEST_ERR" <<'REMOTE' | tr -d '\r'
+fail() {
+  echo "POD TEST FAILED: $1"
+  echo "--- pods"; kubectl get pods -o wide
+  echo "--- web events"; kubectl describe pod web 2>&1 | tail -8
+  echo "--- probe"; kubectl logs probe 2>&1 | tail -5; kubectl describe pod probe 2>&1 | tail -6
+  echo "--- calico"; kubectl -n calico-system get pods -o wide; kubectl get ippool -o jsonpath='{range .items[*]}{.spec.cidr} encap={.spec.ipipMode}/{.spec.vxlanMode}{"\n"}{end}'
+  kubectl delete pod web probe --ignore-not-found --wait=false >/dev/null 2>&1
+  exit 1
+}
+kubectl delete pod web probe --ignore-not-found --wait=true --timeout=60s >/dev/null 2>&1
+kubectl run web --image=nginx:1.27 --restart=Never --overrides='{"spec":{"nodeName":"worker1"}}' >/dev/null || fail "create web"
+kubectl wait --for=condition=Ready pod/web --timeout=240s >/dev/null || fail "web never Ready (image pull?)"
 IP=$(kubectl get pod web -o jsonpath='{.status.podIP}')
-kubectl run probe --image=busybox:1.36 --restart=Never --rm -i --overrides='{"spec":{"nodeName":"worker2"}}' --command -- wget -qO- -T 8 "http://$IP" | grep -q 'Welcome to nginx'
-kubectl delete pod web --ignore-not-found --wait=false >/dev/null
+echo "web pod IP: $IP"
+kubectl run probe --image=busybox:1.36 --restart=Never --overrides='{"spec":{"nodeName":"worker2"}}' --command -- sh -c "wget -qO- -T 8 http://$IP | head -3" >/dev/null || fail "create probe"
+kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/probe --timeout=240s >/dev/null || fail "probe did not succeed (traffic blocked or image pull?)"
+kubectl logs probe | grep -q 'Welcome to nginx' || fail "probe ran but got no nginx page"
+kubectl delete pod web probe --ignore-not-found --wait=false >/dev/null
 echo POD_OK
 REMOTE
 }
-
 cmd_test() {
   need_host
   local with_boot=0 base="selftest-$(date +%s)" n
@@ -464,7 +475,7 @@ cmd_test() {
     check "bootstrap: all 3 nodes Ready"             t_nodes_ready
     check "bootstrap: InternalIP is 192.168.50.x on all 3 nodes (not 10.0.2.15)" t_internal_ips
     check "bootstrap: calico-node rolled out"        t_calico
-    check "bootstrap: cross-node pod-to-pod traffic" t_pod_to_pod
+    check "bootstrap: cross-node pod-to-pod traffic" t_pod_to_pod_ok
     check "restore to pre-bootstrap snapshot"        t_restore "$base"
     check "restore: cluster is gone (no admin.conf)" t_clean
   fi
