@@ -334,9 +334,14 @@ cmd_bootstrap() {
     info "Joining $n..."
     vagrant ssh "$n" -c "sudo $join" || die "join failed on $n"
   done
-  step "Waiting for all nodes to be Ready"
+  step "Waiting for all nodes to be Ready and Calico to roll out on every node"
   vagrant ssh control1 -c 'kubectl wait --for=condition=Ready node --all --timeout=240s' \
     || warn "not all nodes Ready within 240s; check: kubectl get nodes, kubectl -n calico-system get pods"
+  # Nodes turn Ready as soon as the kubelet is up, BEFORE calico-node is ready on the
+  # workers (they joined after bootstrap_cp.sh's own rollout wait). Wait again here,
+  # now that all three exist, or the first pods on a worker cannot reach other nodes.
+  vagrant ssh control1 -c 'kubectl -n calico-system rollout status ds/calico-node --timeout=240s' \
+    || warn "calico-node not ready on every node yet; check: kubectl -n calico-system get pods -o wide"
   step "Cluster nodes"
   vagrant ssh control1 -c 'kubectl get nodes -o wide'
 }
@@ -468,7 +473,7 @@ kubectl run web --image=nginx:1.27 --restart=Never --overrides='{"spec":{"nodeNa
 kubectl wait --for=condition=Ready pod/web --timeout=240s >/dev/null || fail "web never Ready (image pull?)"
 IP=$(kubectl get pod web -o jsonpath='{.status.podIP}')
 echo "web pod IP: $IP"
-kubectl run probe --image=busybox:1.36 --restart=Never --overrides='{"spec":{"nodeName":"worker2"}}' --command -- sh -c "wget -qO- -T 8 http://$IP | head -3" >/dev/null || fail "create probe"
+kubectl run probe --image=busybox:1.36 --restart=Never --overrides='{"spec":{"nodeName":"worker2"}}' --command -- wget -qO- -T 8 "http://$IP" >/dev/null || fail "create probe"
 kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/probe --timeout=240s >/dev/null || fail "probe did not succeed (traffic blocked or image pull?)"
 kubectl logs probe | grep -q 'Welcome to nginx' || fail "probe ran but got no nginx page"
 kubectl delete pod web probe --ignore-not-found --wait=false >/dev/null
