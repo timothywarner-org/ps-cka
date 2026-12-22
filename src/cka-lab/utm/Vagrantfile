@@ -109,7 +109,13 @@ Vagrant.configure("2") do |config|
         echo 'network: {config: disabled}' > /etc/cloud/cloud.cfg.d/99-cka-disable-network.cfg
 
         # Clear competing netplan files, then write ours.
-        rm -f /etc/netplan/00-installer-config.yaml /etc/netplan/50-cloud-init.yaml /etc/netplan/50-vagrant.yaml
+        # Netplan MERGES every *.yaml in name order, so any leftover file (the
+        # Bento box ships 01-netcfg.yaml) can override ours. Sideline them all.
+        for f in /etc/netplan/*.yaml; do
+          [ -e "$f" ] || continue
+          [ "$f" = /etc/netplan/01-cka-static.yaml ] && continue
+          mv -f "$f" "$f.cka-bak"
+        done
         cat <<YAML | tee /etc/netplan/01-cka-static.yaml
 network:
   version: 2
@@ -155,6 +161,8 @@ YAML
           echo "        UTM probably did not apply the pinned subnet #{SUBNET}." >&2
           echo "        Open UTM > this VM > Network (adapter 1, Shared) and check" >&2
           echo "        Guest Network / DHCP match: README.md > Troubleshooting." >&2
+          echo "--- diagnostics ---" >&2
+          ip -4 addr >&2; ip route >&2; ls -l /etc/netplan >&2
           exit 1
         fi
         echo "[OK] Static IP #{ip} on $SHARED, default route + gateway verified"
