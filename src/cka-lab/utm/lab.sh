@@ -230,6 +230,9 @@ cmd_ready() {
     if [ "$(vm_state "$n")" != "running" ]; then
       err "$n is not running"; failed="$failed $n"; continue
     fi
+    # SSH answers before boot finishes (modules, netplan). Wait for systemd to settle,
+    # otherwise a validator run right after 'up' reports false failures.
+    vagrant ssh "$n" -c 'timeout 120 sudo systemctl is-system-running --wait >/dev/null 2>&1; true' >/dev/null 2>&1
     vagrant ssh "$n" -c 'bash -s' < "$LIB_DIR/validate-node.sh"
     rc=$?
     [ "$rc" -ne 0 ] && failed="$failed $n"
