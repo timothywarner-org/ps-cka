@@ -10,6 +10,8 @@ When users want to **DO** things (run the lab, drive a snapshot/restore loop, pr
 
 CKA (Certified Kubernetes Administrator) lab environment for Tim Warner's Pluralsight training content. **Hyper-V + Vagrant only** -- three Ubuntu 22.04 VMs with real kubeadm v1.35, systemd, apt, and a snapshot-and-rollback practice loop. There is no Docker-based/KIND path; an earlier KIND-based lab was retired because it doesn't teach real `kubeadm init`/CNI-install muscle memory, which the CKA exam demands.
 
+**macOS/UTM variant:** `utm/` is a self-contained second lab (own `Vagrantfile`, `lab.sh`, `bootstrap_cp.sh`; it reuses `lib/validate-node.sh`). It does not replace the Hyper-V path above. Node names/IPs live in three places that must agree: `lib/CkaLab.ps1`, `Vagrantfile`, and `utm/Vagrantfile` + `utm/lab.sh`. See `utm/README.md`.
+
 ## Repository Layout
 
 ```

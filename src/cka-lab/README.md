@@ -24,6 +24,8 @@ vagrant ssh control1                # your canvas -- kubeadm init is on you
 
 Deep dive and the practice loop: **[TUTORIAL-HYPERV.md](TUTORIAL-HYPERV.md)**
 
+On a Mac? Use the UTM variant instead: **[utm/README.md](utm/README.md)** (`./lab.sh`, Vagrant + UTM, Apple Silicon or Intel).
+
 Recording a module? See **[RECORDING-WORKFLOW.md](RECORDING-WORKFLOW.md)** for the
 per-module snapshot/restore loop and the on-rails upgrade/Helm demos.
 

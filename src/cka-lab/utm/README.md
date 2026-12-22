@@ -1,0 +1,164 @@
+# CKA Lab - macOS + UTM
+
+The Hyper-V lab one folder up, rebuilt for a Mac. Same three nodes
+(`control1` / `worker1` / `worker2` at `192.168.50.10` / `.11` / `.12`), same pinned
+Kubernetes v1.35, same prereq provisioner, same "stops before `kubeadm init`" design.
+The Hyper-V lab is untouched: Courses 2 to 4 were recorded on it.
+
+> **Status: written and statically checked on Linux, not yet run on a Mac.**
+> Read the [verification ledger](#verification-ledger) before relying on it for a recording.
+
+---
+
+## Prerequisites
+
+- A Mac, Apple Silicon or Intel. The Bento box has both arm64 and amd64 UTM builds
+  and Vagrant picks the one that matches your CPU.
+- About 6 GB of free RAM and 30 GB of disk for the 3 VMs.
+- [UTM](https://mac.getutm.app) **5.0.6 or newer** (5.0.4 added the subnet API this lab
+  uses, 5.0.6 added native snapshots).
+- [Vagrant](https://developer.hashicorp.com/vagrant/install) 2.4 or newer.
+- The `vagrant_utm` plugin, pinned to **0.2.1**.
+
+```bash
+brew install --cask utm vagrant
+```
+
+### Install the plugin (pinned, checksum-verified)
+
+`vagrant_utm` and the `bento/ubuntu-22.04` box are third-party (naveenrajm7 and
+Progress Chef). Install the exact release and check the digest GitHub published for it
+instead of `vagrant plugin install vagrant_utm`, which would float to whatever is latest:
+
+```bash
+curl -fsSL -o /tmp/vagrant_utm-0.2.1.gem \
+  https://github.com/naveenrajm7/vagrant_utm/releases/download/v0.2.1/vagrant_utm-0.2.1.gem
+shasum -a 256 /tmp/vagrant_utm-0.2.1.gem
+# must print: e619bc047e147fbfae5c0368ead23acb6131530b56b07e4eec3af5d1e613e0d5
+vagrant plugin install /tmp/vagrant_utm-0.2.1.gem
+```
+
+Then:
+
+```bash
+cd src/cka-lab/utm
+./lab.sh doctor
+```
+
+---
+
+## Quickstart
+
+```bash
+cd src/cka-lab/utm
+./lab.sh up          # first run: downloads the box, creates + provisions 3 VMs (~15+ min)
+./lab.sh ready       # health-check every node
+./lab.sh save        # snapshot the clean "pre-cluster" baseline
+vagrant ssh control1 # your canvas - kubeadm init is on you
+./lab.sh restore     # rewind all 3 nodes together
+./lab.sh halt        # graceful shutdown
+```
+
+Fast path if you just need a working cluster: `./lab.sh bootstrap` runs `kubeadm init`,
+installs Calico v3.29.1 via the Tigera operator (pod CIDR `192.168.0.0/16`, as in
+Course 2 Module 3) and joins both workers.
+
+Bare `./lab.sh` prints status and changes nothing.
+
+### Command map
+
+| Hyper-V (PowerShell) | UTM (`./lab.sh`) |
+|---|---|
+| `Start-CkaLab.ps1` | `up` |
+| `Stop-CkaLab.ps1` | `halt` |
+| `Get-CkaLabStatus.ps1` | `status` |
+| `Get-CkaConnectionInfo.ps1` | `info` |
+| `Test-CkaLabReady.ps1` | `ready` (same `lib/validate-node.sh`, piped over stdin) |
+| `Save-CkaSnapshot.ps1 <name>` | `save [name]` |
+| `Restore-CkaSnapshot.ps1 <name>` | `restore [name]` |
+| `Get-CkaSnapshot.ps1` | `snapshots` |
+| `Remove-CkaSnapshot.ps1` | `delete <name>` |
+| `Build-M02UpgradeLab.ps1` | `build-m02 [pkg]` (no `-ExportBaseline` equivalent) |
+| `create-nat-switch.ps1`, `Repair-CkaNatSwitch.ps1` | not needed, see Networking |
+| (new) | `doctor`, `bootstrap`, `ssh`, `destroy` |
+
+`save` and `restore` are all-or-nothing: every VM (and, for restore, every snapshot) is
+checked before anything changes.
+
+---
+
+## Networking: what is different from Hyper-V
+
+A UTM box has two NICs, per the `vagrant_utm` box spec:
+
+| NIC | Mode | Role here |
+|---|---|---|
+| index 0 | Shared Network (vmnet) | **Cluster NIC.** Static IP `192.168.50.x/24`, owns the default route, reachable from your Mac and between nodes. |
+| index 1 | Emulated VLAN (slirp, `10.0.2.x`) | Vagrant's SSH path (forwarded port). Left on DHCP, forbidden from owning the default route. |
+
+Consequences worth knowing:
+
+- The `Vagrantfile` pins the shared network to `192.168.50.0/24` (DHCP pool `.100` to
+  `.200`, clear of the node IPs) through the plugin's `network_interface` option, so the
+  recorded IPs still hold. The Mac's side is `192.168.50.1`.
+- Because SSH rides the other NIC, a bad static-IP config cannot lock you out of
+  `vagrant ssh`. The provisioner asserts the address, the default route and the gateway
+  ping before it reports success.
+- `bootstrap_cp.sh` here asks the routing table for the control-plane IP instead of
+  `hostname -I`, which would list the `10.0.2.x` address first on some boots. Everything
+  else in it matches `../bootstrap_cp.sh`; keep the two in sync.
+- No synced folder. Scripts go over SSH stdin, the same approach the validator already used.
+
+---
+
+## Not ported yet
+
+These call Hyper-V cmdlets (`Get-VM`, `Checkpoint-VM`, ...) and will not run as-is, even under
+PowerShell 7 on macOS:
+
+- `Initialize-C04M01Lab.ps1`, `Initialize-C04M02Lab.ps1`, `Initialize-C04M03Lab.ps1`
+- `Invoke-M02Upgrade.ps1`, `Invoke-M03Lab.ps1`, `Invoke-KubeletFlagRepair.ps1`
+- `../../../scripts/c02-vagrant.ps1`, `c02-snapshots.ps1` (cheat sheets, still useful to read; swap `hyperv` for `utm`)
+
+`lab.sh` covers the infrastructure those scripts wrap (boot, snapshot, restore, M02 v1.34
+rebuild). The per-demo staging and fact-gating logic inside them is not reproduced.
+
+---
+
+## Troubleshooting
+
+| Symptom | Likely cause | What to do |
+|---|---|---|
+| Provision fails with "cannot reach gateway 192.168.50.1" | UTM did not apply the pinned subnet | In UTM, stop the VM, open its Network settings (adapter 1, Shared Network) and compare Guest Network / DHCP with the `Vagrantfile` values. Then `vagrant provision <node>`. |
+| Provision fails with "Expected 2 NICs" | Box layout differs from the spec | `vagrant ssh <node> -c "ip -o link"` and report what you see. |
+| `./lab.sh status` shows `NO` under REACHABLE | VM up, shared NIC not answering | `./lab.sh ready`; check macOS firewall and any VPN that grabs `192.168.50.0/24`. |
+| Nodes `NotReady` after `restore` | Stale CNI credentials | `restore` already restarts `calico-node`; if it warned, run `kubectl -n calico-system rollout restart ds/calico-node`. |
+| `kubelet` crashloops before init | Normal until `kubeadm init` | Ignore it. |
+
+---
+
+## Verification ledger
+
+**Proven (evidence in the authoring session):**
+
+- `ruby -c Vagrantfile` passes; all provisioner heredocs render under Ruby interpolation and
+  pass `bash -n`; the same renders were linted with shellcheck.
+- `lab.sh` and `bootstrap_cp.sh` pass `bash -n` and shellcheck (remaining notes are in lines
+  copied unchanged from `../bootstrap_cp.sh`).
+- From the plugin's own source and docs: the box NIC layout (shared index 0, emulated index 1),
+  the `network_interface` option and its keys, snapshots needing UTM 5.0.6, and the snapshot
+  driver calls. `bento/ubuntu-22.04` publishes UTM builds for arm64 and amd64.
+  `pkgs.k8s.io` v1.35 `Release` lists `amd64 arm64`.
+
+**Unverified, highest risk first:**
+
+1. That UTM actually moves the shared network to `192.168.50.0/24` with the host at `.1`. The
+   provisioner fails loudly if not, but I could not see it succeed.
+2. That the Bento UTM box matches the box spec (two NICs, `vagrant` user, password `vagrant`).
+3. `lab.sh` parsing of `vagrant snapshot list` output (`has_snapshot`) and of
+   `vagrant status --machine-readable` state names.
+4. That `1.35.0-1.1` (and the `1.34.6-1.1` M02 default) exist for arm64; the package index
+   returned 403 from the sandbox.
+5. That a UTM restore needs the `calico-node` restart (carried over from Hyper-V; harmless if not).
+6. `vagrant ssh -c 'bash -s' < file` stdin behaviour with this plugin, and Calico v3.29.1 on arm64.
+7. Nothing here was run on a Mac.
