@@ -127,7 +127,7 @@ ping_ok() { ping -c 1 -t 2 "$1" >/dev/null 2>&1; } # macOS: -t = timeout seconds
 has_snapshot() { # has_snapshot node name
   vagrant snapshot list "$1" 2>/dev/null \
     | sed -e 's/^==> [^:]*: //' -e 's/[[:space:]]*$//' \
-    | grep -Fxq -- "$2"
+    | grep -Fx -- "$2" >/dev/null
 }
 
 wait_all_stopped() { # wait until no VM reports running, then let UTM settle
@@ -343,7 +343,7 @@ echo "cni confs:   $(ls -A /etc/cni/net.d 2>/dev/null | wc -l | tr -d ' ')"
 if [ ! -f /etc/kubernetes/admin.conf ] && [ ! -e /var/lib/etcd/member ] && [ -z "$(ls -A /etc/cni/net.d 2>/dev/null)" ]; then echo RESET_OK; fi
 REMOTE
 )"
-    if printf '%s\n' "$out" | grep -qx RESET_OK; then ok "  $n reset"
+    if printf '%s\n' "$out" | grep -x RESET_OK >/dev/null; then ok "  $n reset"
     else err "  $n reset FAILED"; printf '%s\n' "$out" | tail -8 | sed 's/^/        /' >&2; failed="$failed $n"; fi
   done
   [ -n "$failed" ] && die "Reset FAILED on:$failed"
@@ -476,24 +476,24 @@ t_ready() { # on failure, surface the failing checks (the tail alone hides them)
 t_host_ping()   { local n; for n in $NODES; do ping_ok "$(node_ip "$n")" || { echo "Mac cannot reach $n $(node_ip "$n")"; return 1; }; done; }
 t_net() { # cluster IP on the shared NIC, internet via the slirp NIC, kubelet node-ip pinned
   local n="$1" ip; ip="$(node_ip "$n")"
-  nssh "$n" "ip -4 -o addr show | grep -q ' $ip/24' && ip -4 route show default | grep -q 'via 10.0.2.2' && ping -c 1 -W 3 1.1.1.1 >/dev/null && getent hosts ports.ubuntu.com >/dev/null && grep -q 'node-ip=$ip' /etc/default/kubelet && echo NET_OK" | grep -qx NET_OK
+  nssh "$n" "ip -4 -o addr show | grep -q ' $ip/24' && ip -4 route show default | grep -q 'via 10.0.2.2' && ping -c 1 -W 3 1.1.1.1 >/dev/null && getent hosts ports.ubuntu.com >/dev/null && grep -q 'node-ip=$ip' /etc/default/kubelet && echo NET_OK" | grep -x NET_OK >/dev/null
 }
-t_peers() { nssh control1 "ping -c 1 -W 3 192.168.50.11 >/dev/null && ping -c 1 -W 3 192.168.50.12 >/dev/null && echo PEERS_OK" | grep -qx PEERS_OK; }
-t_marker_make() { nssh control1 "touch /tmp/cka-selftest-marker && test -e /tmp/cka-selftest-marker && echo PRESENT" | grep -qx PRESENT; }
-t_marker_gone() { nssh control1 "test ! -e /tmp/cka-selftest-marker && echo GONE" | grep -qx GONE; }
+t_peers() { nssh control1 "ping -c 1 -W 3 192.168.50.11 >/dev/null && ping -c 1 -W 3 192.168.50.12 >/dev/null && echo PEERS_OK" | grep -x PEERS_OK >/dev/null; }
+t_marker_make() { nssh control1 "touch /tmp/cka-selftest-marker && test -e /tmp/cka-selftest-marker && echo PRESENT" | grep -x PRESENT >/dev/null; }
+t_marker_gone() { nssh control1 "test ! -e /tmp/cka-selftest-marker && echo GONE" | grep -x GONE >/dev/null; }
 t_save()    { cmd_save "$1"; }
 t_restore() { cmd_restore "$1"; }
 t_reboot()  { cmd_halt && cmd_up; }
-t_clean()   { nssh control1 "test ! -f /etc/kubernetes/admin.conf && echo CLEAN" | grep -qx CLEAN; }
+t_clean()   { nssh control1 "test ! -f /etc/kubernetes/admin.conf && echo CLEAN" | grep -x CLEAN >/dev/null; }
 t_boot()    { cmd_bootstrap; }
 t_nodes_ready() {
-  nssh control1 "kubectl wait --for=condition=Ready node --all --timeout=240s >/dev/null && kubectl get nodes --no-headers | grep -c ' Ready' " | grep -qx 3
+  nssh control1 "kubectl wait --for=condition=Ready node --all --timeout=240s >/dev/null && kubectl get nodes --no-headers | grep -c ' Ready' " | grep -x 3 >/dev/null
 }
 t_internal_ips() { # all three nodes must report a 192.168.50.x InternalIP (not the slirp 10.0.2.15)
-  nssh control1 "kubectl get nodes -o jsonpath='{range .items[*]}{.status.addresses[?(@.type==\"InternalIP\")].address}{\"\\n\"}{end}' | grep -c '^192\\.168\\.50\\.'" | grep -qx 3
+  nssh control1 "kubectl get nodes -o jsonpath='{range .items[*]}{.status.addresses[?(@.type==\"InternalIP\")].address}{\"\\n\"}{end}' | grep -c '^192\\.168\\.50\\.'" | grep -x 3 >/dev/null
 }
-t_calico() { nssh control1 "kubectl -n calico-system rollout status ds/calico-node --timeout=180s >/dev/null && echo CALICO_OK" | grep -qx CALICO_OK; }
-t_pod_to_pod_ok() { local o; o="$(t_pod_to_pod)"; printf '%s\n' "$o"; printf '%s\n' "$o" | grep -qx POD_OK; }
+t_calico() { nssh control1 "kubectl -n calico-system rollout status ds/calico-node --timeout=180s >/dev/null && echo CALICO_OK" | grep -x CALICO_OK >/dev/null; }
+t_pod_to_pod_ok() { local o; o="$(t_pod_to_pod)"; printf '%s\n' "$o"; printf '%s\n' "$o" | grep -x POD_OK >/dev/null; }
 t_pod_to_pod() { # nginx on worker1, busybox on worker2 fetches it: cross-node pod traffic
   vagrant ssh control1 -c 'bash -s' 2>>"$SELFTEST_ERR" <<'REMOTE' | tr -d '\r'
 fail() {
