@@ -388,13 +388,15 @@ check() { # check "name" cmd args...   (runs in a subshell so die/exit cannot ki
   if [ "$rc" -eq 0 ]; then ok "PASS  $name"; T_PASS=$((T_PASS + 1))
   else
     err "FAIL  $name"; printf '%s\n' "$out" | tail -12 | sed 's/^/          /' >&2
+    if [ -s "$SELFTEST_ERR" ]; then echo "          --- ssh stderr:" >&2; tail -6 "$SELFTEST_ERR" | sed 's/^/          /' >&2; fi
     T_FAIL=$((T_FAIL + 1))
   fi
   return 0
 }
-nssh() { local n="$1"; shift; vagrant ssh "$n" -c "$*" 2>/dev/null; }
+SELFTEST_ERR="${TMPDIR:-/tmp}/cka-selftest.err"
+nssh() { local n="$1"; shift; vagrant ssh "$n" -c "$*" 2>>"$SELFTEST_ERR"; }
 
-t_all_running() { local n; for n in $NODES; do [ "$(vm_state "$n")" = "running" ] || { echo "$n not running"; return 1; }; done; }
+t_all_running() { local n s; for n in $NODES; do s="$(vm_state "$n")"; [ "$s" = "running" ] || { echo "$n state is '$s' (expected running)"; return 1; }; done; }
 t_ready()       { cmd_ready; }
 t_host_ping()   { local n; for n in $NODES; do ping_ok "$(node_ip "$n")" || { echo "Mac cannot reach $n $(node_ip "$n")"; return 1; }; done; }
 t_net() { # cluster IP on the shared NIC, internet via the slirp NIC, kubelet node-ip pinned
@@ -431,8 +433,9 @@ REMOTE
 
 cmd_test() {
   need_host
-  local with_boot=0 base="selftest-$" n
+  local with_boot=0 base="selftest-$(date +%s)" n
   [ "${1:-}" = "--bootstrap" ] && with_boot=1
+  : > "$SELFTEST_ERR"
   step "End-to-end self test (this stops and restarts the VMs; ~15-25 min$( [ "$with_boot" = 1 ] && echo ', +10 with --bootstrap'))"
   info "Run it on a lab you do not mind rewinding. Snapshot used: $base (removed at the end)."
   [ "$(vm_state control1)" = "not_created" ] && die "No lab yet. ./lab.sh up first."
