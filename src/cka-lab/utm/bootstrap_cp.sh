@@ -64,7 +64,13 @@ kubectl patch installation default --type merge \
 
 echo ""
 echo "Waiting for Calico to come up (calico-system/calico-node)..."
-kubectl -n calico-system rollout status ds/calico-node --timeout=180s || \
+# The operator creates the calico-system namespace and the DaemonSet a little
+# AFTER the manifests are applied; checking immediately prints a scary NotFound.
+for _ in $(seq 1 60); do
+  kubectl -n calico-system get ds/calico-node >/dev/null 2>&1 && break
+  sleep 3
+done
+kubectl -n calico-system rollout status ds/calico-node --timeout=240s || \
   echo "WARN: calico-node not ready yet. Check 'kubectl -n calico-system get pods'."
 
 echo ""

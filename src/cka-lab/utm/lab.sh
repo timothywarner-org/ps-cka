@@ -309,6 +309,9 @@ cmd_bootstrap() {
     info "Joining $n..."
     vagrant ssh "$n" -c "sudo $join" || die "join failed on $n"
   done
+  step "Waiting for all nodes to be Ready"
+  vagrant ssh control1 -c 'kubectl wait --for=condition=Ready node --all --timeout=240s' \
+    || warn "not all nodes Ready within 240s; check: kubectl get nodes, kubectl -n calico-system get pods"
   step "Cluster nodes"
   vagrant ssh control1 -c 'kubectl get nodes -o wide'
 }
