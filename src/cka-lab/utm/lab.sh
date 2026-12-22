@@ -116,6 +116,9 @@ need_host() { host_check "" || exit 1; }
 vm_state() { # prints running | stopped | not_created | ...
   local s
   s="$(vagrant status "$1" --machine-readable 2>/dev/null | awk -F, '$3=="state"{print $4; exit}')"
+  # vagrant_utm reports a booted VM as "started"; the rest of this script (and
+  # the README) says "running", so normalize once, here.
+  [ "$s" = "started" ] && s="running"
   echo "${s:-unknown}"
 }
 
