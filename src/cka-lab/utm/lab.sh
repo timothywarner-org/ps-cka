@@ -317,6 +317,29 @@ cmd_delete() {
   return 0
 }
 
+cmd_reset() {
+  need_host
+  step "Resetting the Kubernetes cluster on all nodes (kubeadm reset)"
+  warn "Removes the cluster, its etcd data and the CNI config on every node. VMs and snapshots are kept."
+  confirm "Reset the cluster?" || die "Cancelled."
+  local n failed=""
+  for n in $NODES; do
+    if [ "$(vm_state "$n")" != "running" ]; then err "$n is not running"; failed="$failed $n"; continue; fi
+    info "Resetting $n..."
+    if vagrant ssh "$n" -c 'bash -s' 2>/dev/null <<'REMOTE' | tr -d '\r' | grep -qx RESET_OK
+sudo kubeadm reset -f >/dev/null 2>&1 || true
+sudo systemctl stop kubelet >/dev/null 2>&1 || true
+sudo rm -rf /etc/cni/net.d /var/lib/cni /var/lib/calico /var/lib/etcd /etc/kubernetes "$HOME/.kube"
+for t in "" "-t nat" "-t mangle"; do sudo iptables $t -F 2>/dev/null; sudo iptables $t -X 2>/dev/null; done
+sudo ip link delete vxlan.calico >/dev/null 2>&1 || true
+sudo systemctl restart containerd >/dev/null 2>&1
+if [ ! -f /etc/kubernetes/admin.conf ] && [ ! -e /var/lib/etcd/member ] && [ ! -d /etc/cni/net.d ]; then echo RESET_OK; fi
+REMOTE
+    then ok "  $n reset"; else err "  $n reset FAILED"; failed="$failed $n"; fi
+  done
+  [ -n "$failed" ] && die "Reset FAILED on:$failed"
+  info "Cluster removed. Any leftover pod interfaces clear on the next reboot (./lab.sh halt && ./lab.sh up)."
+}
 cmd_bootstrap() {
   need_host
   [ -f "$HERE/bootstrap_cp.sh" ] || die "missing bootstrap_cp.sh"
@@ -435,7 +458,11 @@ SELFTEST_ERR="${TMPDIR:-/tmp}/cka-selftest.err"
 nssh() { local n="$1"; shift; vagrant ssh "$n" -c "$*" 2>>"$SELFTEST_ERR" | tr -d '\r'; }
 
 t_all_running() { local n s; for n in $NODES; do s="$(vm_state "$n")"; [ "$s" = "running" ] || { echo "$n state is '$s' (expected running)"; return 1; }; done; }
-t_ready()       { cmd_ready; }
+t_ready() { # on failure, surface the failing checks (the tail alone hides them)
+  local o rc; o="$(cmd_ready 2>&1)"; rc=$?
+  [ "$rc" -ne 0 ] && printf '%s\n' "$o" | grep -E '\[FAIL\]|\[ERROR\]'
+  return "$rc"
+}
 t_host_ping()   { local n; for n in $NODES; do ping_ok "$(node_ip "$n")" || { echo "Mac cannot reach $n $(node_ip "$n")"; return 1; }; done; }
 t_net() { # cluster IP on the shared NIC, internet via the slirp NIC, kubelet node-ip pinned
   local n="$1" ip; ip="$(node_ip "$n")"
@@ -496,6 +523,11 @@ cmd_test() {
   info "Run it on a lab you do not mind rewinding. Snapshot used: $base (removed at the end)."
   [ "$(vm_state control1)" = "not_created" ] && die "No lab yet. ./lab.sh up first."
 
+  if [ "$with_boot" = 1 ] && [ "$(nssh control1 'test -f /etc/kubernetes/admin.conf && echo YES' | head -1)" = "YES" ]; then
+    warn "A cluster already exists on this lab. The test needs a clean starting point."
+    confirm "Run kubeadm reset on all nodes first?" || die "Cancelled. Reset it yourself with ./lab.sh reset, or rebuild: ./lab.sh destroy && ./lab.sh up"
+    ASSUME_YES=1 cmd_reset || die "reset failed"
+  fi
   check "all three VMs running"                      t_all_running
   check "validator passes on every node (./lab.sh ready)" t_ready
   check "Mac can reach all three node IPs"           t_host_ping
@@ -547,6 +579,7 @@ CKA lab (macOS / UTM)    usage: ./lab.sh <command> [args]
   ready                health-check every node (lib/validate-node.sh)
   ssh <node>           shell into a node
   bootstrap            fast path: kubeadm init + Calico + join both workers
+  reset                remove the Kubernetes cluster (kubeadm reset) on all nodes, keep the VMs
   stage <module> [dir] copy an exercise-files module to control1 (default ~/mNN)
   test [--bootstrap]   end-to-end self test (snapshot, reboot, optionally a full cluster)
   test --pods          only the cross-node pod traffic check (cluster must exist)
@@ -579,6 +612,7 @@ case "$cmd" in
   ready|validate)  cmd_ready "$@" ;;
   ssh)             cmd_ssh "$@" ;;
   bootstrap)       cmd_bootstrap "$@" ;;
+  reset)           cmd_reset "$@" ;;
   stage)           cmd_stage "$@" ;;
   test|selftest)   cmd_test "$@" ;;
   save|snapshot)   cmd_save "$@" ;;
