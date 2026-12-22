@@ -397,7 +397,9 @@ check() { # check "name" cmd args...   (runs in a subshell so die/exit cannot ki
   return 0
 }
 SELFTEST_ERR="${TMPDIR:-/tmp}/cka-selftest.err"
-nssh() { local n="$1"; shift; vagrant ssh "$n" -c "$*" 2>>"$SELFTEST_ERR"; }
+# vagrant ssh -c allocates a pty, which turns every line ending into \r\n; strip the
+# CR or exact-line matches (grep -x) can never succeed.
+nssh() { local n="$1"; shift; vagrant ssh "$n" -c "$*" 2>>"$SELFTEST_ERR" | tr -d '\r'; }
 
 t_all_running() { local n s; for n in $NODES; do s="$(vm_state "$n")"; [ "$s" = "running" ] || { echo "$n state is '$s' (expected running)"; return 1; }; done; }
 t_ready()       { cmd_ready; }
