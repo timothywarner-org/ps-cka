@@ -130,8 +130,8 @@ they do not care which hypervisor is underneath. The differences that do matter:
   count and that every `.sh` is executable. This replaces the staging step of the
   `Initialize-C04M0*Lab.ps1` scripts. It does **not** reproduce their fact gate.
 - **Shell in with `vagrant ssh control1`.** The runbooks say `ssh vagrant@192.168.50.10` with
-  password `vagrant`; on UTM the box's SSH key is replaced at first boot, and password login has
-  not been tested.
+  password `vagrant`; on UTM the box's SSH key is replaced at first boot, but password login still works
+  (verified: `ssh vagrant@192.168.50.10` with `vagrant`).
 - **CPU architecture.** Apple Silicon nodes are arm64. Course 3 M01 downloads `etcdctl`; the runbook
   now picks the right build with `dpkg --print-architecture`. Images used by the manifests
   (`nginx`, `busybox`) are multi-arch. The `globo-shop` image is built multi-arch by CI from this
@@ -204,12 +204,10 @@ re-run. Its default pin `1.34.6-1.1` was checked against the
 **Not tested:**
 
 1. Intel Macs and any UTM or Vagrant version other than the ones above.
-2. `ssh vagrant@192.168.50.10` with password `vagrant`, which the course runbooks use.
-   `vagrant ssh` is the verified path.
-3. The multi-arch `globo-shop` image workflow (runs in CI on the first push to `main`).
-4. The Hyper-V lab after the `validate-node.sh` change. The change is small and the same
+2. The multi-arch `globo-shop` image workflow (runs in CI on the first push to `main`).
+3. The Hyper-V lab after the `validate-node.sh` change. The change is small and the same
    script is used by both, but it was not run on Windows.
-5. Whether a UTM restore needs the `calico-node` restart `restore` performs (carried over
+4. Whether a UTM restore needs the `calico-node` restart `restore` performs (carried over
    from Hyper-V; harmless if not).
 
 **Known quirks:**
