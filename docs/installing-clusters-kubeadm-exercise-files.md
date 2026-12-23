@@ -61,6 +61,8 @@ Welcome - I'm Tim, and here's the lay of the land when you arrive at [github.com
 
 > **Cross-platform note:** The repo defaults to Hyper-V because that's my recording rig (Windows 11, 128 GB RAM, i9-11900). The Vagrantfile pattern is identical on **VirtualBox 7.x** for macOS and Linux learners - same three VMs, same provisioning, same commands.
 
+> **Mac note:** For Apple Silicon and Intel Macs there is a UTM variant of the same lab (`src/cka-lab/utm/`, driven by `./lab.sh`). See `src/cka-lab/utm/README.md` in the repo.
+
 ---
 
 ## Quick start (three commands)

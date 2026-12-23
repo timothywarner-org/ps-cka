@@ -19,7 +19,11 @@
 set -euo pipefail
 
 IMAGE="ghcr.io/timothywarner-org/globo-shop:v1"
-NODES=("control1" "worker1" "worker2")
+# Override when your host cannot resolve the node names, e.g. on a Mac with the UTM lab:
+#   NODE_HOSTS="192.168.50.10 192.168.50.11 192.168.50.12" ./load-image.sh
+# (Docker on an Apple Silicon Mac builds an arm64 image, which is what those nodes run.)
+# shellcheck disable=SC2206
+NODES=(${NODE_HOSTS:-control1 worker1 worker2})
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 echo "==> Trying the easy path first: can the nodes pull ${IMAGE} themselves?"

@@ -26,7 +26,10 @@ declare -A EXPECTED_IPS=(
   ["worker2"]="192.168.50.12"
 )
 EXPECTED="${EXPECTED_IPS[$NODE]:-unknown}"
-if ip addr | grep -q "$EXPECTED"; then
+# Capture output first, then grep it. 'cmd | grep -q' under pipefail reports "not found"
+# whenever grep exits before cmd finishes writing (SIGPIPE, exit 141): a flaky false FAIL.
+ADDRS="$(ip addr)"
+if grep -q "$EXPECTED" <<< "$ADDRS"; then
   pass "static IP $EXPECTED assigned"
 else
   fail "expected IP $EXPECTED not found"
@@ -77,8 +80,9 @@ fi
 
 # --- 5. Kernel modules loaded ---
 echo "-- Kernel modules --"
+MODS="$(lsmod)"
 for mod in overlay br_netfilter; do
-  if lsmod | grep -q "^$mod"; then
+  if grep -q "^$mod" <<< "$MODS"; then
     pass "$mod loaded"
   else
     fail "$mod NOT loaded"
@@ -116,7 +120,7 @@ fi
 echo "-- Package holds --"
 held=$(apt-mark showhold 2>/dev/null)
 for pkg in kubelet kubeadm kubectl; do
-  if echo "$held" | grep -q "^$pkg$"; then
+  if grep -q "^$pkg$" <<< "$held"; then
     pass "$pkg held"
   else
     warn "$pkg NOT held — apt upgrade could break it"

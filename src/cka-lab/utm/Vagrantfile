@@ -1,0 +1,438 @@
+# -*- mode: ruby -*-
+# vi: set ft=ruby :
+#
+# CKA lab - macOS / UTM variant.
+#
+# Same three nodes, same IPs, same pinned Kubernetes and same prereq
+# provisioner as the Hyper-V Vagrantfile one directory up. What changes is the
+# provider (vagrant_utm), the box (a UTM build), and the network plumbing.
+#
+# HOW UTM BOXES ARE WIRED (from the vagrant_utm box spec):
+#   NIC 0 (index 0) = "Shared Network" (vmnet). Reachable from your Mac and from
+#                     the other VMs. THIS is the cluster NIC; we pin its subnet
+#                     to 192.168.50.0/24 and give each node a static IP on it.
+#   NIC 1 (index 1) = "Emulated VLAN" (slirp, 10.0.2.x). Vagrant reaches SSH
+#                     through a forwarded port on this NIC. It is ALSO the internet
+#                     path: it owns the default route (QEMU NAT).
+#
+# Host prerequisites (see README.md in this folder):
+#   UTM >= 5.0.6, Vagrant >= 2.4, plugin vagrant_utm (pinned 0.2.1).
+#   First boot:  vagrant up --provider=utm      (or: ./lab.sh up)
+
+Vagrant.configure("2") do |config|
+  # Bento ships UTM builds for BOTH arm64 and amd64. Vagrant picks the one that
+  # matches your Mac (box_architecture defaults to "auto"), so Apple Silicon
+  # gets arm64 and Intel gets amd64. Nothing below is arch-specific.
+  config.vm.box = "bento/ubuntu-22.04"
+  config.vm.box_check_update = false
+
+  # No synced folder. The UTM synced-folder path (virtFS/webDAV) is one more
+  # moving part, and nothing in this lab needs /vagrant: lab.sh pipes scripts
+  # over ssh stdin instead.
+  config.vm.synced_folder ".", "/vagrant", disabled: true
+
+  # --- Kubernetes version (override for the Module 2 upgrade lab) -----------
+  # Defaults reproduce the v1.35 lab. To build the M02 "one minor behind"
+  # cluster, set these on the HOST before the first 'vagrant up':
+  #   export CKA_K8S_MINOR=1.34
+  #   export CKA_K8S_PKG_VERSION=1.34.6-1.1   # confirm: apt-cache madison kubeadm
+  # (./lab.sh build-m02 does this for you.)
+  K8S_MINOR       = ENV.fetch("CKA_K8S_MINOR", "1.35")
+  K8S_PKG_VERSION = ENV.fetch("CKA_K8S_PKG_VERSION", "1.35.0-1.1")
+
+  # --- Node definitions: hostname => static IP ---
+  # Keep in sync with lib/CkaLab.ps1 (Get-CkaLabNodes) and lab.sh (NODES).
+  NODES = {
+    "control1" => "192.168.50.10",
+    "worker1"  => "192.168.50.11",
+    "worker2"  => "192.168.50.12",
+  }
+
+  SUBNET     = "192.168.50.0/24"
+  DHCP_START = "192.168.50.100"    # DHCP pool stays clear of .10-.12
+  DHCP_END   = "192.168.50.200"
+  # Observed on UTM 5.0.9: the Mac's bridge100 takes the DHCP start address, and
+  # vmnet NAT does NOT forward guest traffic to the internet on this pinned
+  # subnet. So the shared NIC is cluster-only; internet goes via the slirp NIC.
+  DNS        = "8.8.8.8"
+
+  NODES.each do |name, ip|
+    config.vm.define name do |node|
+      node.vm.hostname = name
+
+      node.vm.provider "utm" do |u|
+        u.name   = name
+        u.memory = 2048
+        u.cpus   = 2
+        u.icon   = "ubuntu"
+        u.notes  = "CKA lab node #{name} (#{ip})"
+
+        # Pin the shared-network subnet so every node lands on 192.168.50.0/24
+        # (needs UTM 5.0.4+). All three VMs get identical values on purpose.
+        u.network_interface 0,
+          vlan_guest_address:      SUBNET,
+          vlan_dhcp_start_address: DHCP_START,
+          vlan_dhcp_end_address:   DHCP_END,
+          isolate_from_host:       false
+      end
+
+      # --- Static IP via netplan on the SHARED NIC ---------------------------
+      node.vm.provision "shell", name: "static-ip", inline: <<-NETPLAN
+        set -euo pipefail
+
+        echo "[+] Configuring static IP #{ip} on $(hostname)..."
+
+        # Real (PCI/virtio) NICs only: /sys/class/net/<if>/device exists for
+        # hardware and not for lo, docker0, cni0, cali*, veth*, bridges, etc.
+        # That replaces the name-based exclusion list the Hyper-V file needed.
+        SLIRP=""; SHARED=""; COUNT=0
+        for p in /sys/class/net/*; do
+          i="${p##*/}"
+          [ -e "$p/device" ] || continue
+          COUNT=$((COUNT + 1))
+          # The slirp NIC is the one that holds 10.0.2.x from QEMU's DHCP.
+          if ip -4 -o addr show dev "$i" | grep -q ' 10\\.0\\.2\\.'; then
+            SLIRP="$i"
+          else
+            SHARED="$i"
+          fi
+        done
+
+        if [ "$COUNT" -ne 2 ] || [ -z "$SLIRP" ] || [ -z "$SHARED" ]; then
+          echo "[ERROR] Expected 2 NICs (shared + slirp 10.0.2.x); found $COUNT. slirp='$SLIRP' shared='$SHARED'" >&2
+          ip -o -4 addr show >&2
+          exit 1
+        fi
+        echo "[+] shared NIC (cluster): $SHARED | slirp NIC (vagrant ssh): $SLIRP"
+
+        # Stop cloud-init from regenerating network config on the next boot.
+        mkdir -p /etc/cloud/cloud.cfg.d
+        echo 'network: {config: disabled}' > /etc/cloud/cloud.cfg.d/99-cka-disable-network.cfg
+
+        # Clear competing netplan files, then write ours.
+        # Netplan MERGES every *.yaml in name order, so any leftover file (the
+        # Bento box ships 01-netcfg.yaml) can override ours. Sideline them all.
+        for f in /etc/netplan/*.yaml; do
+          [ -e "$f" ] || continue
+          [ "$f" = /etc/netplan/01-cka-static.yaml ] && continue
+          mv -f "$f" "$f.cka-bak"
+        done
+        cat <<YAML | tee /etc/netplan/01-cka-static.yaml
+network:
+  version: 2
+  ethernets:
+    ${SLIRP}:
+      dhcp4: true
+    ${SHARED}:
+      dhcp4: false
+      addresses:
+        - #{ip}/24
+YAML
+        chmod 600 /etc/netplan/01-cka-static.yaml
+
+        # 'netplan try' auto-reverts if the change breaks connectivity.
+        netplan generate
+        if netplan try --help >/dev/null 2>&1; then
+          echo "" | netplan try --timeout 30 || netplan apply
+        else
+          netplan apply
+        fi
+
+        # --- Assert the end state (do not assume it) -----------------------
+        sleep 5
+        if ! ip -4 -o addr show dev "$SHARED" | grep -q "#{ip}/24"; then
+          echo "[ERROR] #{ip}/24 is not on $SHARED after netplan apply" >&2
+          exit 1
+        fi
+        if ! ip -4 route show default | grep -q "dev $SLIRP"; then
+          echo "[ERROR] default route is not on $SLIRP (the QEMU NAT NIC); internet would not work" >&2
+          ip route >&2
+          exit 1
+        fi
+        if ip -4 route show default | grep -q "dev $SHARED"; then
+          echo "[ERROR] $SHARED has a default route; vmnet NAT does not forward here (UTM 5.0.9)" >&2
+          ip route >&2
+          exit 1
+        fi
+        if ! ping -c 2 -W 3 1.1.1.1 >/dev/null 2>&1; then
+          echo "[ERROR] no internet via $SLIRP (ping 1.1.1.1 failed)" >&2
+          ip -4 addr >&2; ip route >&2
+          exit 1
+        fi
+        if ! getent hosts ports.ubuntu.com >/dev/null 2>&1; then
+          echo "[ERROR] DNS does not resolve ports.ubuntu.com" >&2
+          resolvectl status >&2 || true
+          exit 1
+        fi
+        # The Mac's side of the shared net is informational only: node-to-node
+        # and Mac-to-node traffic use it, internet does not.
+        if ping -c 1 -W 3 #{DHCP_START} >/dev/null 2>&1; then
+          echo "[OK] host reachable at #{DHCP_START} on $SHARED"
+        else
+          echo "[WARN] host #{DHCP_START} not answering on $SHARED (node-to-node may still work)"
+        fi
+        echo "[OK] Static IP #{ip} on $SHARED (cluster only); internet via $SLIRP verified"
+      NETPLAN
+
+      # --- /etc/hosts so nodes can resolve each other ---
+      node.vm.provision "shell", name: "hosts-file", inline: <<-HOSTS
+        set -euo pipefail
+        echo "[+] Writing /etc/hosts entries..."
+
+        # Remove any old CKA entries, then append fresh
+        sed -i '/# CKA-LAB/d' /etc/hosts
+        echo "192.168.50.10 control1  # CKA-LAB" >> /etc/hosts
+        echo "192.168.50.11 worker1   # CKA-LAB" >> /etc/hosts
+        echo "192.168.50.12 worker2   # CKA-LAB" >> /etc/hosts
+
+        echo "[OK] /etc/hosts updated"
+      HOSTS
+      # --- Main CKA prereq provisioner ---
+      node.vm.provision "shell", name: "cka-prereqs",
+        env: { "K8S_MINOR" => K8S_MINOR, "K8S_PKG_VERSION" => K8S_PKG_VERSION, "NODE_IP" => ip },
+        inline: <<-'SHELL'
+        #!/usr/bin/env bash
+        #================================================================
+        # CKA Lab — Pre-cluster provisioning
+        # Installs containerd + crictl + kubeadm/kubelet/kubectl on Ubuntu 22.04
+        # Stops BEFORE kubeadm init so you can snapshot clean state
+        #================================================================
+
+        set -euo pipefail
+
+        # apt must never block on an interactive prompt during provisioning.
+        export DEBIAN_FRONTEND=noninteractive
+
+        # --- Logging + error handling ---
+        LOG="/var/log/cka-provision.log"
+        STEP=""
+
+        log()  { echo "[$(date '+%H:%M:%S')] $*" | tee -a "$LOG"; }
+        fail() { log "FATAL: Step '$STEP' failed (exit $?). Check $LOG"; exit 1; }
+        trap fail ERR
+
+        run_step() {
+          STEP="$1"
+          log ">>> $STEP"
+        }
+
+        # retry — re-run a command with exponential backoff if it fails.
+        # This is the fix for the silent half-provision: a transient blip
+        # fetching from pkgs.k8s.io, or a dpkg lock held by unattended-upgrades
+        # on a freshly booted box, no longer aborts the whole script. A genuine
+        # failure still exits loudly after the final attempt, so the ERR trap
+        # above still fires for real problems — fail fast, not fail silent.
+        retry() {
+          local max=6 attempt=1 delay=5
+          while true; do
+            if "$@"; then return 0; fi
+            if [ "$attempt" -ge "$max" ]; then
+              log "    ERROR: '$*' failed after $max attempts"
+              return 1
+            fi
+            log "    attempt $attempt/$max failed: '$*' — waiting ${delay}s"
+            sleep "$delay"
+            attempt=$((attempt + 1))
+            delay=$((delay * 2))
+          done
+        }
+
+        # apt wrappers. DPkg::Lock::Timeout makes apt itself wait politely for
+        # the cloud-init / unattended-upgrades lock on a freshly booted box.
+        # Output is sent to the log so the console stays readable; retry()'s
+        # own progress messages still tee to the console.
+        APT_OPTS="-o DPkg::Lock::Timeout=120"
+        apt_update()  { apt-get $APT_OPTS update         >> "$LOG" 2>&1; }
+        apt_install() { apt-get $APT_OPTS install -y "$@" >> "$LOG" 2>&1; }
+
+        # --- 1. Disable swap ---
+        run_step "Disable swap"
+        swapoff -a
+        # Comment the swap line regardless of space/tab delimiters. Ubuntu 22.04
+        # writes /etc/fstab with TABS, so the old ' swap ' (space-only) match never
+        # commented /swap.img -- swap silently came back on every reboot and kubelet
+        # crashlooped with "running with swap on is not supported". [[:space:]]
+        # matches tab OR space; the [^#] guard keeps it idempotent on re-provision.
+        sed -i.bak -E '/[[:space:]]swap[[:space:]]/ s/^([^#])/#\1/' /etc/fstab
+        log "    swap disabled and fstab updated (whitespace-tolerant match)"
+
+        # --- 2. Kernel modules ---
+        run_step "Load kernel modules"
+        cat <<EOF | tee /etc/modules-load.d/k8s.conf
+overlay
+br_netfilter
+EOF
+        modprobe overlay
+        modprobe br_netfilter
+        log "    overlay + br_netfilter loaded"
+
+        # --- 3. Sysctl params ---
+        run_step "Configure sysctl for bridged traffic"
+        cat <<EOF | tee /etc/sysctl.d/k8s.conf
+net.bridge.bridge-nf-call-iptables  = 1
+net.bridge.bridge-nf-call-ip6tables = 1
+net.ipv4.ip_forward                 = 1
+EOF
+        sysctl --system >> "$LOG" 2>&1
+        log "    sysctl applied"
+
+        # --- 4. Install containerd ---
+        run_step "Install containerd"
+        retry apt_update
+        retry apt_install containerd apt-transport-https ca-certificates curl gnupg
+        log "    packages installed"
+
+        run_step "Configure containerd with systemd cgroup driver"
+        mkdir -p /etc/containerd
+        containerd config default | tee /etc/containerd/config.toml >> "$LOG"
+        if ! sed -i 's/SystemdCgroup = false/SystemdCgroup = true/' /etc/containerd/config.toml; then
+          log "WARNING: sed failed — verify SystemdCgroup manually"
+        fi
+        if grep -q 'SystemdCgroup = true' /etc/containerd/config.toml; then
+          log "    SystemdCgroup = true confirmed"
+        else
+          log "FATAL: SystemdCgroup not set — containerd config format may have changed"
+          exit 1
+        fi
+        systemctl restart containerd
+        systemctl enable containerd
+
+        # --- 5. Configure crictl ---
+        run_step "Configure crictl"
+        cat <<EOF | tee /etc/crictl.yaml
+runtime-endpoint: unix:///run/containerd/containerd.sock
+image-endpoint: unix:///run/containerd/containerd.sock
+timeout: 10
+EOF
+        log "    crictl.yaml written"
+
+        # --- 6. Kubernetes apt repo ---
+        # This is the step that silently aborted before. The GPG key fetch
+        # from pkgs.k8s.io is the most network-fragile command in the whole
+        # provisioner — a VPN or a transient DNS hiccup kills it. It is now
+        # retried, curl retries internally too, and the keyring is sanity-
+        # checked for non-zero size before we trust it.
+        run_step "Add Kubernetes v${K8S_MINOR} apt repo"
+        mkdir -p /etc/apt/keyrings
+        fetch_k8s_key() {
+          curl --retry 3 --retry-delay 3 --retry-connrefused -fsSL \
+               https://pkgs.k8s.io/core:/stable:/v${K8S_MINOR}/deb/Release.key \
+            | gpg --dearmor --yes -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+        }
+        retry fetch_k8s_key
+        if [ ! -s /etc/apt/keyrings/kubernetes-apt-keyring.gpg ]; then
+          log "FATAL: K8s GPG keyring is empty after fetch — check DNS/VPN/internet"
+          exit 1
+        fi
+        echo "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v${K8S_MINOR}/deb/ /" \
+          | tee /etc/apt/sources.list.d/kubernetes.list
+        log "    repo added"
+
+        # --- 7. Install K8s components ---
+        # Pinned to prevent drift during recording — bump version here
+        # when curriculum updates. Format matches pkgs.k8s.io:
+        #   <upstream>-<debian-revision>, e.g. 1.35.0-1.1
+        # Use `apt-cache madison kubelet` inside a provisioned VM to
+        # discover the latest 1.35.x-1.1 before bumping.
+        run_step "Install kubelet, kubeadm, kubectl (pinned) + crictl"
+        K8S_PKG_VERSION="${K8S_PKG_VERSION:-1.35.0-1.1}"
+        retry apt_update
+        retry apt_install \
+          kubelet="$K8S_PKG_VERSION" \
+          kubeadm="$K8S_PKG_VERSION" \
+          kubectl="$K8S_PKG_VERSION"
+        # crictl ships in the cri-tools package. kubeadm on the pkgs.k8s.io
+        # repos does NOT reliably pull it as a transitive dependency, so
+        # install it explicitly — Demo 2 and Demo 3 invoke `crictl` directly
+        # and a missing binary is invisible until on-camera. Left UNPINNED
+        # (crictl tolerates +/-1 minor skew vs the runtime) and UNHELD on
+        # purpose: holding it would make `apt-mark showhold` return four
+        # lines and break the runbook's "three holds" narration in Demo 4.
+        retry apt_install cri-tools
+        apt-mark hold kubelet kubeadm kubectl
+        systemctl enable kubelet
+        log "    installed $K8S_PKG_VERSION (+ crictl) and held k8s packages"
+
+        # --- 7b. Pin kubelet's node IP to the shared (cluster) NIC ---------
+        # The default route is on the slirp NIC (10.0.2.15, identical on every
+        # node), and kubelet derives its node IP from the default route. Without
+        # this every node would register as 10.0.2.15.
+        run_step "Pin kubelet --node-ip to ${NODE_IP}"
+        echo "KUBELET_EXTRA_ARGS=--node-ip=${NODE_IP}" > /etc/default/kubelet
+        log "    /etc/default/kubelet -> --node-ip=${NODE_IP}"
+        # --- 8. Shell quality of life ---
+        # Guarded so re-running `vagrant provision` does not append the same
+        # three lines again and again — the provisioner must be idempotent.
+        run_step "Configure bash aliases and completion"
+        if ! grep -q 'alias k=kubectl' /home/vagrant/.bashrc 2>/dev/null; then
+          cat <<'BASHRC' >> /home/vagrant/.bashrc
+alias k=kubectl
+source <(kubectl completion bash)
+complete -o default -F __start_kubectl k
+BASHRC
+          log "    aliases + completion added"
+        else
+          log "    aliases already present — skipped"
+        fi
+
+        # --- 9. Verification gate ---
+        run_step "Verify all components"
+        FAIL=0
+        for cmd in kubeadm kubelet kubectl containerd crictl; do
+          if command -v "$cmd" &>/dev/null; then
+            log "    $cmd OK"
+          else
+            log "    MISSING: $cmd"
+            FAIL=1
+          fi
+        done
+        if [ "$FAIL" -eq 1 ]; then
+          log "FATAL: One or more components missing"
+          exit 1
+        fi
+
+        # --- 10. Connection summary ---
+        NODE=$(hostname)
+        # Two NICs: report the cluster address (192.168.50.x), not the slirp 10.0.2.15.
+        IP=$(ip -4 -o addr show | awk '{print $4}' | grep '^192\.168\.50\.' | head -1 | cut -d/ -f1)
+        log ""
+        log "================================================"
+        log "  NODE READY: $NODE"
+        log "  IP:         $IP"
+        log "  SSH:        ssh vagrant@$IP"
+        log "  Vagrant:    vagrant ssh $NODE"
+        log "  Log:        $LOG"
+        log "  (Credentials in README.md — not logged here)"
+        log "================================================"
+      SHELL
+
+    end # node
+  end # NODES.each
+
+  # --- After the LAST node is up, print one consolidated connection guide ---
+  config.trigger.after :up do |trigger|
+    trigger.info = "CKA Lab - Connection Summary"
+    trigger.ruby do |env, machine|
+      next unless machine.name.to_s == NODES.keys.last
+      puts ""
+      puts "=" * 60
+      puts "  CKA LAB (UTM) - CONNECTION GUIDE"
+      puts "=" * 60
+      puts ""
+      puts "  %-12s %-18s %s" % ["NODE", "IP", "SSH COMMAND"]
+      puts "  " + "-" * 56
+      NODES.each do |n, nip|
+        puts "  %-12s %-18s %s" % [n, nip, "ssh vagrant@#{nip}"]
+      end
+      puts ""
+      puts "  Credentials: see README.md (not logged here)"
+      puts "  Vagrant:   vagrant ssh <node>"
+      puts "  Validate:  ./lab.sh ready"
+      puts "  Snapshot:  ./lab.sh save <name>"
+      puts ""
+      puts "=" * 60
+      puts ""
+    end
+  end
+
+end
